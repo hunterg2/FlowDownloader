@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Flow Bulk Downloader
 // @namespace    https://github.com/hunterg2/FlowDownloader
-// @version      0.3.21
+// @version      0.3.22
 // @description  Bulk-download every image/video in your Google Flow projects created since a chosen date, at original or upscaled quality, with manifests, folders, filters and rate-limit handling. Runs entirely inside your signed-in flow.google.com tab.
 // @author       hunterg2
 // @homepageURL  https://github.com/hunterg2/FlowDownloader
@@ -67,7 +67,7 @@
 
   const IS_NODE = typeof module !== 'undefined' && module.exports && typeof window === 'undefined';
   const PAGE = typeof unsafeWindow !== 'undefined' ? unsafeWindow : (typeof window !== 'undefined' ? window : {});
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.20';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.22';
 
   // ---------------------------------------------------------------------------
   // Pure helpers (also exported for unit tests)
@@ -213,6 +213,23 @@
     for (const s of collectStrings(node)) if (s.length < 60 && MODEL_RE.test(s)) return s;
     return null;
   }
+  /** The prompt text from a generation record's details[6][2]. Live (2026-11) it is the prompt as typed;
+   *  an older listing nested it as [[text, null, [[1]]]], so the text parts of a nested value are joined,
+   *  leaving out ids, links and model keys. Returns '' when there is none. */
+  function promptText(v) {
+    if (typeof v === 'string') return v.trim();
+    if (!Array.isArray(v)) return '';
+    const parts = [];
+    const walk = (n, depth) => {
+      if (depth > 6 || parts.length >= 50) return;
+      if (typeof n === 'string') {
+        const s = n.trim();
+        if (s && !isUuid(s) && !/^https?:\/\//i.test(s) && !(s.length < 60 && MODEL_RE.test(s))) parts.push(s);
+      } else if (Array.isArray(n)) for (const c of n) walk(c, depth + 1);
+    };
+    walk(v, 0);
+    return parts.join(' ');
+  }
 
   /** Shape A ("asset entry"): [assetId, folderId, null, [title, [sec,nanos], inTrash, null, mediaId, operationId, done], projectId] */
   function readAssetEntry(n) {
@@ -269,6 +286,7 @@
       model: detectModel(n),
       hasRecord: true,
       hasPrompt: !!(gen && gen[2]),
+      prompt: promptText(gen && gen[2]), // the full prompt; title is Flow's short auto title
       inputs,
       urls,
     };
@@ -365,6 +383,7 @@
     for (const it of items) {
       if (!it.kind) it.kind = kindFromUrls(it.urls.content) || 'unknown';
       if (!it.title) it.title = '';
+      if (!it.prompt) it.prompt = '';
       if (!it.hasRecord) it.hasRecord = false;
     }
     return { items, stats };
@@ -457,10 +476,12 @@
       return new RegExp(escapeRe(t), 'i');
     });
   }
+  /** text is one string or several (an item's title and its prompt): a term matches if it is in any of them. */
   function matchesKeywords(text, includeTerms, excludeTerms) {
-    const t = String(text || '');
-    if (includeTerms.length && !includeTerms.some((re) => re.test(t))) return false;
-    if (excludeTerms.length && excludeTerms.some((re) => re.test(t))) return false;
+    const texts = (Array.isArray(text) ? text : [text]).map((s) => String(s || ''));
+    const hit = (re) => texts.some((t) => re.test(t));
+    if (includeTerms.length && !includeTerms.some(hit)) return false;
+    if (excludeTerms.length && excludeTerms.some(hit)) return false;
     return true;
   }
 
@@ -474,6 +495,68 @@
     return [cols.join(',')].concat(rows.map((r) => cols.map((c) => csvEscape(r[c])).join(','))).join('\r\n') + '\r\n';
   }
   const countSince = (stamps, sinceMs) => (stamps || []).filter((t) => t >= sinceMs).length;
+
+  /** The .txt sidecar. The prompt goes last, as a block, since it can run to many lines; the title is
+   *  Flow's short auto title (the one in the file name). o: { projectTitle, qualityLabel, file, savedAt, version }. */
+  function formatSidecarText(item, o) {
+    const prompt = String(item.prompt || '').trim();
+    const lines = [
+      `Title: ${item.title || ''}`,
+      `Created: ${item.createdMs != null ? new Date(item.createdMs).toISOString() : 'unknown'}`,
+      `Project: ${o.projectTitle || ''} (${item.projectId || ''})`,
+      `Media id: ${item.mediaId}`,
+      `Kind: ${item.kind}`,
+      `Model: ${item.model || ''}`,
+      `Quality: ${o.qualityLabel || ''}`,
+      `File: ${o.file || ''}`,
+      `Saved: ${o.savedAt}`,
+      `Source: Google Flow, exported by Flow Bulk Downloader ${o.version}`,
+      prompt ? `Prompt:\r\n${prompt.replace(/\r?\n/g, '\r\n')}` : 'Prompt: (none: Flow keeps no prompt for this item, e.g. an upload)',
+    ];
+    return lines.join('\r\n') + '\r\n';
+  }
+  /** The .json sidecar: the item as read from Flow (its prompt included), without the signed links. */
+  function formatSidecarJson(item, o) {
+    const copy = Object.assign({}, item);
+    delete copy.urls; delete copy.raw;
+    return JSON.stringify({ item: copy, projectTitle: o.projectTitle || '', quality: o.qualityLabel, file: o.file, savedAt: o.savedAt, exporter: `Flow Bulk Downloader ${o.version}` }, null, 2);
+  }
+  /** Manifest rows as kept in Tampermonkey's storage: without the prompt, which can be long and the
+   *  history holds up to 20,000 rows. The per-run CSV and the sidecars carry it instead. */
+  function withoutPrompts(rows) { return (rows || []).map((r) => { const c = Object.assign({}, r); delete c.prompt; return c; }); }
+  /** Manifest rows for an export, with the prompt filled in from the items a scan read where known. */
+  function withPrompts(rows, items) {
+    const byId = new Map((items || []).filter((i) => i && i.prompt).map((i) => [i.mediaId, i.prompt]));
+    return (rows || []).map((r) => (r.prompt || !byId.has(r.mediaId) ? r : Object.assign({}, r, { prompt: byId.get(r.mediaId) })));
+  }
+
+  // Tampermonkey's own download settings (its Settings page, Config mode Advanced, section Downloads BETA)
+  // decide whether GM_download can make folders. Its docs list the error codes; Native mode turns the
+  // folder slashes into underscores, Disabled refuses every download, Browser API makes the folders once
+  // the browser's downloads permission is confirmed (tampermonkey.net FAQ Q302).
+  const TM_FIX = 'In Tampermonkey: Dashboard → Settings (set Config mode to Advanced if you don\'t see it) → Downloads BETA → ' +
+    'Download Mode: Browser API, then click the notification it shows and Confirm the downloads permission. ' +
+    'Whitelisted File Extensions must include jpg png webp mp4 txt json csv. Or set Save with → Browser download here to save without folders.';
+  /** Before a Tampermonkey-mode run: a reason it would lose the folders, from GM_info.downloadMode
+   *  ("native", "disabled" or "browser"), or null. null too when Tampermonkey doesn't say. */
+  function tampermonkeyIssue(settings, info) {
+    if (!settings || settings.downloadMode !== 'tampermonkey') return null;
+    const mode = info && typeof info.downloadMode === 'string' ? info.downloadMode.toLowerCase() : '';
+    const folders = !!(settings.subfolder || settings.folderBySize || settings.folderByProject || settings.folderByMonth);
+    if (mode === 'disabled') return `Tampermonkey's Download Mode is Disabled, so every file would land loose in Downloads. ${TM_FIX}`;
+    if (mode === 'native' && folders) return `Tampermonkey's Download Mode is Native, which can't make folders, so every file would land loose in Downloads. ${TM_FIX}`;
+    return null;
+  }
+  // GM_download errors that come from a setting, so the next file fails the same way.
+  const TM_SETTING_ERRORS = { not_enabled: 'its downloads are switched off (Download Mode: Disabled)', not_whitelisted: 'that file type isn\'t in its Whitelisted File Extensions', not_permitted: 'it hasn\'t been given the browser\'s downloads permission', not_supported: 'this browser or Tampermonkey version doesn\'t support its downloads', unavailable: 'GM_download isn\'t available to the script' };
+  /** A save in Tampermonkey mode that fell back to a plain download (no folders). fellBack: { code, message }.
+   *  streak: such saves in a row, this one included. stop: a setting error, or three in a row. */
+  function looseSaveNote(fellBack, file, streak) {
+    const code = (fellBack && fellBack.code) || '';
+    const why = TM_SETTING_ERRORS[code] ? `Tampermonkey refused the download: ${TM_SETTING_ERRORS[code]} (${code})` : `Tampermonkey's download failed (${(fellBack && fellBack.message) || 'no reason given'})`;
+    const stop = !!TM_SETTING_ERRORS[code] || streak >= 3;
+    return { stop, text: `${why}, so ${file} was saved straight into Downloads with no folders. ${TM_FIX}` };
+  }
 
   /** Learn mode: turn observed traffic + clicks into proposed settings. */
   function inferLearned(net, clicks) {
@@ -530,7 +613,7 @@
    *  doesn't show in the project grid is saved at original quality. */
   function upscalable(it, settings) { return wantsUpscale(it.kind, settings) && !offGrid(it); }
   /** An uploaded picture: its title is the file name it was uploaded with (e.g. "<hash>.jpg"), where a
-   *  generated one's is the prompt. Flow's menu offers no upscaled sizes for these, so a saved original counts. */
+   *  generated one's is Flow's short title for it. Flow's menu offers no upscaled sizes for these, so a saved original counts. */
   function isUploadedFile(it) { return /^[^\n/\\]{1,120}\.(jpe?g|png|webp|gif|heic|heif|avif|bmp|tiff?)$/i.test(it.title || ''); }
   function anyUpscale(settings) { return settings.quality === 'upscaled' || settings.videoQuality === 'upscaled'; }
   /** Rough duration of a run over these items with the current pacing, in ms. */
@@ -771,7 +854,8 @@
   const helpers = {
     isUuid, epochMs, tsPairMs, guessCreatedMs, parseBatchResponse, extractItems, readAssetEntry, readRecord,
     pickContentUrl, buildFileName, buildRelPath, safeName, extFromMime, sniffExt, collectUrls, splitUrls, redact, scanJsonEnd,
-    detectModel, compileTerms, matchesKeywords, csvEscape, toCsv, countSince, inferLearned, fmtMonth,
+    detectModel, promptText, compileTerms, matchesKeywords, csvEscape, toCsv, countSince, inferLearned, fmtMonth,
+    formatSidecarText, formatSidecarJson, withoutPrompts, withPrompts, tampermonkeyIssue, looseSaveNote,
     savedEntry, folderItems, countSaved, folderQualityLabel, barPct, runBarInfo, finalRunBar, folderBarInfo,
     gridRanks, estimateRunMs, upscaleFailureStep, planRun, describePlan, fmtDuration, describeMatches, wantsUpscale, upscalable, offGrid, isUploadedFile, anyUpscale, pickUpscaleSize, doneKey, thumbUrl,
     groupDeferred, markKey, markState, filterItems, spotKey, spotFor, holdSpot, advanceSpot, rewindSpots, seedSpots, describeSpots,
@@ -1027,32 +1111,38 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(objUrl), 120000);
   }
-  /** Save a blob. `relPath` may contain folders; they are used only in Tampermonkey mode. Returns {how, path}. */
+  /** Save a blob. `relPath` may contain folders; they are used only in Tampermonkey mode. Returns {how, path},
+   *  plus fellBack: {code, message} when Tampermonkey mode had to save it as a plain download (no folders). */
   async function saveBlob(blob, relPath, settings) {
     const baseName = relPath.split('/').pop();
-    if (settings.downloadMode === 'tampermonkey' && typeof GM_download === 'function') {
+    const plain = async (how, fellBack) => {
+      saveViaAnchor(blob, baseName);
+      await pacedSleep(Math.min(10000, 600 + blob.size / 3e6 * 1000)); // no completion callback for plain downloads
+      return fellBack ? { how, path: baseName, fellBack } : { how, path: baseName };
+    };
+    if (settings.downloadMode === 'tampermonkey' && typeof GM_download !== 'function') {
+      return plain('browser (fallback: GM_download unavailable)', { code: 'unavailable', message: 'GM_download is not available' });
+    }
+    if (settings.downloadMode === 'tampermonkey') {
       const objUrl = URL.createObjectURL(blob);
       try {
         await new Promise((resolve, reject) => {
           GM_download({
             url: objUrl, name: relPath, saveAs: false,
             onload: resolve,
-            onerror: (e) => reject(new Error('GM_download: ' + (e && (e.error + (e.details ? ' ' + JSON.stringify(e.details) : '')) || 'failed'))),
-            ontimeout: () => reject(new Error('GM_download timeout')),
+            onerror: (e) => reject(Object.assign(new Error('GM_download: ' + (e && (e.error + (e.details ? ' ' + JSON.stringify(e.details) : '')) || 'failed')), { code: (e && e.error) || '' })),
+            ontimeout: () => reject(Object.assign(new Error('GM_download timeout'), { code: 'timeout' })),
           });
         });
         return { how: 'tampermonkey', path: relPath };
       } catch (e) {
-        saveViaAnchor(blob, baseName);
-        await pacedSleep(Math.min(10000, 600 + blob.size / 3e6 * 1000));
-        return { how: 'browser (fallback: ' + e.message + ')', path: baseName };
+        // Nothing is lost: the file is saved as a plain download, and the run says so (see looseSaveNote).
+        return plain('browser (fallback: ' + e.message + ')', { code: e.code || '', message: e.message });
       } finally {
         setTimeout(() => URL.revokeObjectURL(objUrl), 120000);
       }
     }
-    saveViaAnchor(blob, baseName);
-    await pacedSleep(Math.min(10000, 600 + blob.size / 3e6 * 1000)); // no completion callback for plain downloads
-    return { how: 'browser', path: baseName };
+    return plain('browser');
   }
   async function saveText(text, relPath, settings, mime) {
     return saveBlob(new Blob([text], { type: mime || 'text/plain;charset=utf-8' }), relPath, settings);
@@ -1062,31 +1152,13 @@
     return { subfolder: settings.subfolder, folderBySize: settings.folderBySize, upscaled: !!upscaled, sizeLabel: sizeLabel || '',
       folderByProject: settings.folderByProject, folderByMonth: settings.folderByMonth, projectTitle: projectTitleFor(item.projectId) };
   }
-  function sidecarText(item, result, settings) {
-    const lines = [
-      `Prompt / title: ${item.title || ''}`,
-      `Created: ${item.createdMs != null ? new Date(item.createdMs).toISOString() : 'unknown'}`,
-      `Project: ${projectTitleFor(item.projectId)} (${item.projectId || ''})`,
-      `Media id: ${item.mediaId}`,
-      `Kind: ${item.kind}`,
-      `Model: ${item.model || ''}`,
-      `Quality: ${result.qualityLabel}`,
-      `File: ${result.path || result.name}`,
-      `Saved: ${new Date().toISOString()}`,
-      `Source: Google Flow, exported by Flow Bulk Downloader ${VERSION}`,
-    ];
-    return lines.join('\r\n') + '\r\n';
-  }
-  function sidecarJson(item, result) {
-    const copy = Object.assign({}, item);
-    delete copy.urls; delete copy.raw;
-    return JSON.stringify({ item: copy, projectTitle: projectTitleFor(item.projectId), quality: result.qualityLabel, file: result.path || result.name, savedAt: new Date().toISOString(), exporter: `Flow Bulk Downloader ${VERSION}` }, null, 2);
-  }
+  const sidecarInfo = (item, result) => ({ projectTitle: projectTitleFor(item.projectId), qualityLabel: result.qualityLabel, file: result.path || result.name, savedAt: new Date().toISOString(), version: VERSION });
+  /** Writes the .txt or .json next to the file, in either Save with mode. Returns saveBlob's result, or null. */
   async function writeSidecar(item, result, settings) {
-    if (!settings.sidecar || settings.sidecar === 'none' || result.flowNamed) return;
+    if (!settings.sidecar || settings.sidecar === 'none' || result.flowNamed) return null;
     const base = (result.path || result.name).replace(/\.[a-z0-9]+$/i, '');
-    if (settings.sidecar === 'json') await saveText(sidecarJson(item, result), base + '.json', settings, 'application/json');
-    else await saveText(sidecarText(item, result, settings), base + '.txt', settings);
+    if (settings.sidecar === 'json') return saveText(formatSidecarJson(item, sidecarInfo(item, result)), base + '.json', settings, 'application/json');
+    return saveText(formatSidecarText(item, sidecarInfo(item, result)), base + '.txt', settings);
   }
 
   async function downloadItem(item, settings, log) {
@@ -1111,7 +1183,7 @@
     const name = buildFileName(item, ext, settings.namePattern, viaPoster ? 'preview' : '');
     const rel = buildRelPath(item, name, pathOptsFor(item, settings, false));
     const saved = await saveBlob(blob, rel, settings);
-    return { name, path: saved.path, bytes: blob.size, how: saved.how, viaPoster, upscaled: false, qualityLabel: viaPoster ? 'preview' : 'original' };
+    return { name, path: saved.path, bytes: blob.size, how: saved.how, fellBack: saved.fellBack, viaPoster, upscaled: false, qualityLabel: viaPoster ? 'preview' : 'original' };
   }
 
   // ---------------------------------------------------------------------------
@@ -1496,7 +1568,7 @@
         const rel = buildRelPath(item, name, pathOptsFor(item, settings, upscaled, shownSize));
         capture.disarm();
         const saved = await saveBlob(blob, rel, settings);
-        return { name, path: saved.path, bytes: blob.size, how: saved.how, viaPoster: false, upscaled, size: upscaled ? shownSize : '', qualityLabel };
+        return { name, path: saved.path, bytes: blob.size, how: saved.how, fellBack: saved.fellBack, viaPoster: false, upscaled, size: upscaled ? shownSize : '', qualityLabel };
       }
       await pacedSleep(Math.min(15000, 1500 + (st.blob ? st.blob.size / 2e6 * 1000 : 3000)));
       return { name: `${chosenText} — saved by Flow under its own filename`, path: '', bytes: st.blob ? st.blob.size : 0, how: 'flow-ui', viaPoster: false, upscaled, size: upscaled ? shownSize : '', qualityLabel, flowNamed: true };
@@ -1606,7 +1678,7 @@
       else if (it.hidden === 'edit' && !settings.includeEditVersions) { out.skippedEdits++; continue; }
       else if (it.hidden === 'reference' && !settings.includeReferences) { out.skippedRefs++; continue; }
       if (settings.excludeUploads && !it.hasRecord) { out.skippedUpload++; continue; }
-      if (!matchesKeywords(it.title, inc, exc)) { out.skippedKeyword++; continue; }
+      if (!matchesKeywords([it.title, it.prompt], inc, exc)) { out.skippedKeyword++; continue; }
       if (modelRe && !modelRe.test(it.model || '')) { out.skippedModel++; continue; }
       if (it.createdMs == null) {
         if (!settings.includeUndated && !opts.ignoreDates) { out.skippedUndated++; continue; }
@@ -1708,6 +1780,8 @@
     const runStamp = Date.now();
     const rows = [];
     try {
+      const tmIssue = tampermonkeyIssue(settings, typeof GM_info !== 'undefined' ? GM_info : null);
+      if (tmIssue) { log(`⚠ Not starting: ${tmIssue}`); ui.finish('Not started: Tampermonkey would save the files without folders. The log says what to change.'); return; }
       const s = await scan(settings, log);
       const f = filterItems(s.items, settings);
       let keep = f.keep;
@@ -1748,6 +1822,17 @@
       const done = loadDone();
       let ok = 0, fail = 0, upscalesDone = 0, deferred = 0, failStreak = 0, noGridStreak = 0, gridMissing = false;
       let retryIdx = -1, hiddenRetries = 0, upFailStreak = 0, stoppedEarly = false;
+      // Tampermonkey-mode saves that fell back to a plain download: the first is explained in the log, and a
+      // setting error (or three in a row) stops the run, so a wrong setting can't scatter a whole run loose in Downloads.
+      let loose = 0, looseStreak = 0, looseStop = false;
+      const noteSave = (saved, file) => {
+        if (!saved) return;
+        if (!saved.fellBack) { if (saved.how === 'tampermonkey') looseStreak = 0; return; }
+        loose++; looseStreak++;
+        const note = looseSaveNote(saved.fellBack, file, looseStreak);
+        if (loose === 1) log(`⚠ ${note.text}`);
+        if (note.stop) looseStop = true;
+      };
       // The two bars on the card: the whole folder at this quality, counting every earlier run.
       const folder = folderItems(s.items, settings), folderLabel = folderQualityLabel(settings);
       const folderProjects = new Set(folder.map((it) => it.projectId || '')).size;
@@ -1854,7 +1939,8 @@
             activity(it.kind === 'video' ? 'Downloading the video…' : 'Downloading the original…');
             r = await downloadItem(it, settings, log);
           }
-          try { await writeSidecar(it, r, settings); } catch (e) { log(`  sidecar failed: ${e.message}`); }
+          noteSave(r, r.path || r.name);
+          try { const sc = await writeSidecar(it, r, settings); noteSave(sc, sc && sc.path); } catch (e) { log(`  sidecar failed: ${e.message}`); }
           ok++; failStreak = 0;
           done[doneKey(it.mediaId, !!r.upscaled, r.size)] = { name: r.path || r.name, at: Date.now(), project: it.projectId, bytes: r.bytes, upscaled: !!r.upscaled, quality: r.qualityLabel || (r.upscaled ? 'upscaled' : 'original'), upscaleFailed, noUpscale };
           saveDone(done);
@@ -1862,16 +1948,22 @@
           if (!noUpscale && doneKey(it.mediaId, !!r.upscaled, r.size) !== markKey(it, settings)) holdSpot(held, it, settings);
           else if (!opts.limit && advanceSpot(spots, it, settings, held, Date.now())) saveSpots(spots);
           rows.push({
-            savedAt: new Date().toISOString(), mediaId: it.mediaId, projectId: it.projectId || '', projectTitle: projectTitleFor(it.projectId), title: it.title || '',
+            savedAt: new Date().toISOString(), mediaId: it.mediaId, projectId: it.projectId || '', projectTitle: projectTitleFor(it.projectId), title: it.title || '', prompt: it.prompt || '',
             created: it.createdMs != null ? new Date(it.createdMs).toISOString() : '', kind: it.kind, model: it.model || '', quality: r.qualityLabel,
-            file: r.path || r.name, bytes: r.bytes || '', status: r.flowNamed ? 'saved by Flow' : (upscaleFailed ? 'original (upscale failed)' : 'saved'), flowSizeBytes: it.sizeBytes || '',
+            file: r.path || r.name, bytes: r.bytes || '', flowSizeBytes: it.sizeBytes || '',
+            status: (r.flowNamed ? 'saved by Flow' : (upscaleFailed ? 'original (upscale failed)' : 'saved')) + (r.fellBack ? ` without folders (Tampermonkey: ${r.fellBack.code || r.fellBack.message})` : ''),
           });
-          log(`✔ ${r.path || r.name}${r.flowNamed ? '' : ` (${(r.bytes / 1024).toFixed(0)} KB${r.viaPoster ? ', preview quality' : ''}${r.upscaled ? ', upscaled' : ''})`}`);
+          log(`✔ ${r.path || r.name}${r.flowNamed ? '' : ` (${(r.bytes / 1024).toFixed(0)} KB${r.viaPoster ? ', preview quality' : ''}${r.upscaled ? ', upscaled' : ''}${r.fellBack ? ', no folders' : ''})`}`);
+          if (looseStop) {
+            log(`Stopping this run so the rest don't land loose in Downloads too (${loose} file(s) saved without folders). Fix Tampermonkey's download setting as above, then run again; what was saved counts as done.`);
+            notifyUser(settings, 'Flow Bulk Downloader', 'Stopped: Tampermonkey saved files without folders. See the log.');
+            stoppedEarly = true; break;
+          }
         } catch (e) {
           fail++; failStreak++;
           holdSpot(held, it, settings);
           log(`✘ ${it.mediaId.slice(0, 8)} ${fmtHuman(it.createdMs)}: ${e.message}`);
-          rows.push({ savedAt: new Date().toISOString(), mediaId: it.mediaId, projectId: it.projectId || '', projectTitle: projectTitleFor(it.projectId), title: it.title || '', created: it.createdMs != null ? new Date(it.createdMs).toISOString() : '', kind: it.kind, model: it.model || '', quality: '', file: '', bytes: '', status: 'failed: ' + e.message, flowSizeBytes: it.sizeBytes || '' });
+          rows.push({ savedAt: new Date().toISOString(), mediaId: it.mediaId, projectId: it.projectId || '', projectTitle: projectTitleFor(it.projectId), title: it.title || '', prompt: it.prompt || '', created: it.createdMs != null ? new Date(it.createdMs).toISOString() : '', kind: it.kind, model: it.model || '', quality: '', file: '', bytes: '', status: 'failed: ' + e.message, flowSizeBytes: it.sizeBytes || '' });
           if (failStreak >= 6) { log('6 failures in a row — stopping this run so Flow is not hammered. Check the log / Diagnose, then run again.'); stoppedEarly = true; break; }
           if (failStreak >= 3) { log('3 failures in a row — pausing 2 minutes before continuing.'); activity('Pausing after 3 failures in a row…', { untilMs: 120000 }); await pacedSleep(120000); }
         }
@@ -1879,11 +1971,11 @@
       }
       if (!opts.limit) store.set('fbd.lastRun', Date.now());
       if (rows.length) {
-        const m = loadManifest(); m.push(...rows); saveManifest(m);
+        const m = loadManifest(); m.push(...withoutPrompts(rows)); saveManifest(m); // prompts stay out of Tampermonkey's storage
         if (settings.manifestPerRun && ok > 0) {
           const name = `manifest-${fmtStamp(runStamp)}.csv`;
           const rel = (settings.subfolder ? safeName(settings.subfolder, 80) + '/' : '') + name;
-          try { await saveText(toCsv(rows, MANIFEST_COLUMNS), rel, settings, 'text/csv;charset=utf-8'); log(`Manifest saved: ${name}`); } catch (e) { log(`Manifest failed: ${e.message}`); }
+          try { const ms = await saveText(toCsv(rows, MANIFEST_COLUMNS), rel, settings, 'text/csv;charset=utf-8'); log(`Manifest saved: ${ms.path}`); } catch (e) { log(`Manifest failed: ${e.message}`); }
         }
       }
       const doneMsg = `Done: ${ok} saved, ${fail} failed${upscalesDone ? `, ${upscalesDone} upscaled` : ''}${deferred ? `, ${deferred} deferred` : ''}.`;
@@ -1899,7 +1991,7 @@
       ui.setRunning(false);
     }
   }
-  const MANIFEST_COLUMNS = ['savedAt', 'mediaId', 'projectId', 'projectTitle', 'title', 'created', 'kind', 'model', 'quality', 'file', 'bytes', 'status', 'flowSizeBytes'];
+  const MANIFEST_COLUMNS = ['savedAt', 'mediaId', 'projectId', 'projectTitle', 'title', 'prompt', 'created', 'kind', 'model', 'quality', 'file', 'bytes', 'status', 'flowSizeBytes'];
 
   /** From/To as shown in the confirm prompts. */
   function rangeText(settings) {
@@ -2332,7 +2424,7 @@
                 <label><input type="checkbox" id="folderByMonth"> Folder per month</label>
               </div>
               <div class="row">
-                <label>File name <select id="namePattern"><option value="date-title-id">date - prompt - id</option><option value="title-date-id">prompt - date - id</option></select></label>
+                <label title="The title is Flow's short title for the picture, not the full prompt; the prompt goes in the sidecar.">File name <select id="namePattern"><option value="date-title-id">date - title - id</option><option value="title-date-id">title - date - id</option></select></label>
                 <label>Prompt sidecar <select id="sidecar"><option value="none">none</option><option value="txt">.txt next to each file</option><option value="json">.json next to each file</option></select></label>
               </div>
               <div class="row grid">
@@ -2342,7 +2434,7 @@
               <div class="row">
                 <label>Delay between items <input type="number" id="delay" min="0" step="100"> ms</label>
               </div>
-              <div class="note">Folders and sidecars need Tampermonkey mode (Tampermonkey → Settings → Downloads: whitelist jpg png webp mp4 txt json csv). In browser mode everything lands flat in your Downloads folder.</div>
+              <div class="note">Folders need Save with → Tampermonkey, and in Tampermonkey's own settings (Dashboard → Settings, Config mode Advanced → Downloads BETA) Download Mode → Browser API with the downloads permission confirmed, and jpg png webp mp4 txt json csv in Whitelisted File Extensions. Its Native mode can't make folders. In browser mode everything, sidecars too, lands flat in your Downloads folder. A run stops if Tampermonkey saves files without their folders.</div>
             </details>
 
             <details>
@@ -2574,7 +2666,9 @@
         (settings.maxUpscalesPerRun > 0 ? `, ${settings.maxUpscalesPerRun} per run` : '') + (settings.dailyUpscaleCap > 0 ? `, ${settings.dailyUpscaleCap} per day`
           : (() => { const fl = knownFlowLimit(settings); return fl ? `, Flow's limit ≈${fl.count} a day` : ''; })());
       $('sumProjects').textContent = settings.scope === 'selected' ? `${(settings.selectedProjects || []).length} selected` : 'this project only';
-      $('sumSaving').textContent = settings.downloadMode === 'tampermonkey' ? `Downloads/${settings.subfolder || ''}${settings.folderBySize ? '/size' : ''}${settings.folderByProject ? '/project' : ''}${settings.folderByMonth ? '/month' : ''}` : 'Downloads folder, no subfolders';
+      const tmMode = typeof GM_info !== 'undefined' && GM_info && GM_info.downloadMode;
+      $('sumSaving').textContent = settings.downloadMode === 'tampermonkey' ? `Downloads/${settings.subfolder || ''}${settings.folderBySize ? '/size' : ''}${settings.folderByProject ? '/project' : ''}${settings.folderByMonth ? '/month' : ''}` +
+        (tampermonkeyIssue(settings, typeof GM_info !== 'undefined' ? GM_info : null) ? ` · ⚠ Tampermonkey's Download Mode is ${tmMode}, not Browser API` : '') : 'Downloads folder, no subfolders';
       const a = [];
       if (settings.autoMinutes > 0) a.push(`every ${settings.autoMinutes} min`);
       if (settings.runOnLoadHours > 0) a.push(`on load after ${settings.runOnLoadHours} h`);
@@ -2988,8 +3082,11 @@
       saveViaAnchor(new Blob([JSON.stringify(buildDiagnostics(settings), null, 2)], { type: 'application/json' }), `flow-bulk-diagnose-${fmtStamp(Date.now())}.json`);
       log('Diagnostics JSON saved (signed URLs and tokens are redacted). Scan first to include response samples.');
     });
-    $('exportCsv').addEventListener('click', () => { const m = loadManifest(); if (!m.length) { log('Manifest is empty.'); return; } saveViaAnchor(new Blob([toCsv(m, MANIFEST_COLUMNS)], { type: 'text/csv;charset=utf-8' }), `flow-manifest-full-${fmtStamp(Date.now())}.csv`); log(`Exported ${m.length} manifest row(s) as CSV.`); });
-    $('exportJson').addEventListener('click', () => { const m = loadManifest(); if (!m.length) { log('Manifest is empty.'); return; } saveViaAnchor(new Blob([JSON.stringify(m, null, 2)], { type: 'application/json' }), `flow-manifest-full-${fmtStamp(Date.now())}.json`); log(`Exported ${m.length} manifest row(s) as JSON.`); });
+    // The stored manifest keeps no prompts; the exports fill them in from the last Scan in this tab.
+    const manifestForExport = () => withPrompts(loadManifest(), lastScan && lastScan.items);
+    const promptNote = () => (lastScan ? '' : ' Scan first to fill in the prompts.');
+    $('exportCsv').addEventListener('click', () => { const m = manifestForExport(); if (!m.length) { log('Manifest is empty.'); return; } saveViaAnchor(new Blob([toCsv(m, MANIFEST_COLUMNS)], { type: 'text/csv;charset=utf-8' }), `flow-manifest-full-${fmtStamp(Date.now())}.csv`); log(`Exported ${m.length} manifest row(s) as CSV.${promptNote()}`); });
+    $('exportJson').addEventListener('click', () => { const m = manifestForExport(); if (!m.length) { log('Manifest is empty.'); return; } saveViaAnchor(new Blob([JSON.stringify(m, null, 2)], { type: 'application/json' }), `flow-manifest-full-${fmtStamp(Date.now())}.json`); log(`Exported ${m.length} manifest row(s) as JSON.${promptNote()}`); });
     $('backup').addEventListener('click', () => { readForm(); saveViaAnchor(new Blob([JSON.stringify(buildBackup(settings), null, 2)], { type: 'application/json' }), `flow-bulk-backup-${fmtStamp(Date.now())}.json`); log('Backup saved (settings, download history, projects, manifest, learned values).'); });
     $('restore').addEventListener('click', () => $('restoreFile').click());
     $('restoreFile').addEventListener('change', async (ev) => {

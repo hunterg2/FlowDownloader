@@ -37,7 +37,7 @@
 <h1>Local harness for flow-bulk-downloader.user.js</h1>
 <p>Fakes Tampermonkey's GM_* APIs, Flow's <code>WIZ_global_data</code>, a batchexecute backend (listing, media, credits,
 upscale) and a project grid with Flow-like hover menus (Download → 1K Original / 2K Upscaled / 4K Upscaled).
-Upscale #2 fails with a toast and every upscale after the 3rd successful one hits a fake daily limit (add <code>&amp;lim=vague</code> to word it as a plain failure, <code>&amp;lim=grey</code> to grey out the upscale entries instead, or <code>&amp;lim=none</code> for no failures or limit; <code>&amp;plan=4k</code> unlocks 4K). Local testing only.</p>
+Upscale #2 fails with a toast and every upscale after the 3rd successful one hits a fake daily limit (add <code>&amp;lim=vague</code> to word it as a plain failure, <code>&amp;lim=grey</code> to grey out the upscale entries instead, or <code>&amp;lim=none</code> for no failures or limit; <code>&amp;plan=4k</code> unlocks 4K). <code>&amp;tm=native</code> or <code>&amp;tm=disabled</code> sets Tampermonkey's Download Mode, <code>&amp;tm=deny</code> makes its downloads fail for want of the downloads permission. Local testing only.</p>
 <a href="/project/11111111-1111-4111-8111-111111111111">Harness Project One</a>
 <a href="/project/22222222-2222-4222-8222-222222222222">Harness Project Two</a>
 <div id="grid"></div>
@@ -55,6 +55,9 @@ Upscale #2 fails with a toast and every upscale after the 3rd successful one hit
 <script>
   window.__lim = (/[?&]lim=(\w+)/.exec(location.search) || [])[1] || ''; // read before the URL is rewritten
   window.__plan4k = /[?&]plan=4k\b/.test(location.search); // &plan=4k unlocks the 4K entries
+  // &tm=native|disabled sets Tampermonkey's Download Mode as GM_info reports it; &tm=deny makes GM_download fail
+  // the way a missing downloads permission does (not_permitted). Default: Browser API, every download works.
+  window.__tm = (/[?&]tm=(\w+)/.exec(location.search) || [])[1] || '';
   history.replaceState(null, '', '/project/11111111-1111-4111-8111-111111111111' + location.hash);
   const PID = '11111111-1111-4111-8111-111111111111';
   const logEl = document.getElementById('calls');
@@ -71,10 +74,13 @@ Upscale #2 fails with a toast and every upscale after the 3rd successful one hit
   window.GM_getValue = (k) => store[k];
   window.GM_setValue = (k, v) => { store[k] = v; };
   window.GM_deleteValue = (k) => { delete store[k]; };
-  window.GM_info = { script: { version: 'harness' } };
-  window.__downloads = []; window.__notifications = [];
+  window.GM_info = { script: { version: 'harness' }, downloadMode: window.__tm === 'native' || window.__tm === 'disabled' ? window.__tm : 'browser' };
+  window.__downloads = []; window.__notifications = []; window.__gm = []; // __gm: { name, url } of each GM_download, to read a sidecar back
   window.GM_notification = (o) => { window.__notifications.push(o); hlog('NOTIFY ' + (o && o.text)); };
-  window.GM_download = (o) => { window.__downloads.push(o.name); hlog('GM_DOWNLOAD ' + o.name); setTimeout(() => o.onload && o.onload(), 40); };
+  window.GM_download = (o) => {
+    if (window.__tm === 'deny') { hlog('GM_DOWNLOAD refused ' + o.name); setTimeout(() => o.onerror && o.onerror({ error: 'not_permitted' }), 40); return; }
+    window.__downloads.push(o.name); window.__gm.push({ name: o.name, url: o.url }); hlog('GM_DOWNLOAD ' + o.name); setTimeout(() => o.onload && o.onload(), 40);
+  };
   window.GM_xmlhttpRequest = (o) => {
     const isVideo = /\/video\//.test(o.url);
     const bytes = isVideo ? new Uint8Array([0,0,0,0x18,0x66,0x74,0x79,0x70,0x69,0x73,0x6f,0x6d,1,2,3,4]) : new Uint8Array([0xff,0xd8,0xff,0xe0,0,0,0,0,0,0,0,0,1,2,3,4]);
@@ -102,7 +108,7 @@ Upscale #2 fails with a toast and every upscale after the 3rd successful one hit
   // what picture i was made from: 0 used the reference image, 1 is an edit of an earlier version
   function gen(i) {
     const inputs = i === 0 ? [[null, 1, U(150)]] : i === 1 ? [[null, 2, U(151)]] : [];
-    return [null, [[i % 2 ? 'NARWHAL' : 'GEM_PIX_2']], `Prompt ${i}`, [inputs], 1];
+    return [null, [[i % 2 ? 'NARWHAL' : 'GEM_PIX_2']], `Full prompt ${i}: a detailed scene in soft window light,\nshot on 35mm film`, [inputs], 1];
   }
   function listing(projectRef) {
     const pid = projectRef.replace('projects/', '');

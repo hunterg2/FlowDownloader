@@ -207,6 +207,114 @@ test('extractItems sorts items with no grid entry into upscale copies, edit vers
   assert.equal(H.filterItems(items, Object.assign({}, base, { includeEditVersions: true, includeReferences: true, includeTrash: true })).keep.some((i) => i.mediaId === U(15)), false, 'stored upscale copies never come down as files of their own');
 });
 
+// 0.3.22: the full prompt (details[6][2]) is kept beside Flow's short title.
+const LONG_PROMPT = 'Photo of a woman posing in heavy rain at night, neon reflections on wet asphalt,\nshot on 35mm, shallow depth of field, "candid" mood';
+test('readRecord and extractItems keep the full prompt, not just the short title', () => {
+  const SEC = 1787767332;
+  const entry = [U(901), null, null, ['Woman posing in heavy rain', [SEC, 0], null, null, U(1), null, [SEC + 20, 0]], U(7)];
+  const rec = [U(1), U(7), U(901), null, null,
+    [[SEC, 0], null, null, null, null, 'https://lh3.googleusercontent.com/asb/T', [null, null, LONG_PROMPT, [[[null, 1, U(2)]]], 1], null, null, 1, 'https://lh3.googleusercontent.com/asb/T', null, null, 753097]];
+  assert.equal(H.readRecord(rec).prompt, LONG_PROMPT);
+  const { items } = H.extractItems([null, [entry], [rec]]);
+  const it = items.find((i) => i.mediaId === U(1));
+  assert.equal(it.title, 'Woman posing in heavy rain', 'the title stays Flow\'s short one');
+  assert.equal(it.prompt, LONG_PROMPT);
+  assert.equal(it.hasPrompt, true);
+  assert.deepEqual(it.inputs, [{ type: 1, mediaId: U(2) }]);
+  const upload = H.extractItems(listingPayload).items.find((i) => i.mediaId === U(13));
+  assert.equal(upload.prompt, '', 'an upload has no generation record, so no prompt');
+  assert.equal(H.extractItems(listingPayload).items.find((i) => i.mediaId === U(10)).prompt, '', 'a record with no prompt slot');
+});
+
+test('promptText reads a plain or nested prompt and leaves out ids, links and model keys', () => {
+  assert.equal(H.promptText('  a cat on a sofa  '), 'a cat on a sofa');
+  assert.equal(H.promptText([['x', null, [[1]]]]), 'x', 'the nested shape of the 2026-10 listing');
+  assert.equal(H.promptText([['a red fox', null, [[1]]], [U(5), 'https://flow-content.google/image/a', 'NARWHAL', 'in the snow']]), 'a red fox in the snow');
+  assert.equal(H.promptText(null), '');
+  assert.equal(H.promptText(42), '');
+  assert.equal(H.promptText([]), '');
+});
+
+test('sidecars carry the full prompt and the title; the .txt puts the prompt last as a block', () => {
+  const item = { mediaId: U(1), projectId: U(7), title: 'Woman posing in heavy rain', prompt: LONG_PROMPT, createdMs: Date.UTC(2026, 9, 26, 9, 23, 11), kind: 'image', model: 'NARWHAL', hasPrompt: true,
+    urls: { content: ['https://flow-content.google/image/x?Signature=SECRET'], poster: [], other: [] } };
+  const o = { projectTitle: 'LUNA 2', qualityLabel: '2K Upscaled', file: 'Ariadne/Upscaled2K/f.jpg', savedAt: '2026-11-28T00:00:00.000Z', version: '0.3.22' };
+  const txt = H.formatSidecarText(item, o);
+  const lines = txt.split('\r\n');
+  assert.equal(lines[0], 'Title: Woman posing in heavy rain');
+  assert.ok(lines.includes('Quality: 2K Upscaled') && lines.includes('File: Ariadne/Upscaled2K/f.jpg') && lines.includes('Project: LUNA 2 (' + U(7) + ')'));
+  assert.ok(txt.endsWith('Prompt:\r\n' + LONG_PROMPT.replace('\n', '\r\n') + '\r\n'), txt);
+  assert.ok(!/\r(?!\n)|[^\r]\n/.test(txt), 'every line ends in CRLF, the prompt\'s own lines too');
+  assert.match(H.formatSidecarText({ ...item, prompt: '' }, o), /\r\nPrompt: \(none: .*\)\r\n$/);
+  const j = JSON.parse(H.formatSidecarJson(item, o));
+  assert.equal(j.item.prompt, LONG_PROMPT);
+  assert.equal(j.item.title, 'Woman posing in heavy rain');
+  assert.equal(j.item.urls, undefined, 'no signed links in the sidecar');
+  assert.ok(!JSON.stringify(j).includes('SECRET'));
+  assert.deepEqual([j.projectTitle, j.quality, j.file, j.exporter], ['LUNA 2', '2K Upscaled', 'Ariadne/Upscaled2K/f.jpg', 'Flow Bulk Downloader 0.3.22']);
+  assert.equal(item.urls.content.length, 1, 'the item itself is left alone');
+});
+
+test('file names keep the short title, never the long prompt', () => {
+  const item = { createdMs: Date.UTC(2026, 9, 26), title: 'Woman posing in heavy rain', prompt: LONG_PROMPT, mediaId: U(1) };
+  const name = H.buildFileName(item, 'jpg', 'date-title-id', '2K Upscaled');
+  assert.ok(name.includes(' - Woman posing in heavy rain - 00000001 [2K Upscaled].jpg'), name);
+  assert.ok(!name.includes('neon'), name);
+});
+
+test('Prompt contains matches the prompt or the title, and but not excludes on either', () => {
+  const P = U(7), base = { images: true, videos: false, quality: 'original', includeUndated: true, skipDone: false, fromLastSaved: false, keywordInclude: '', keywordExclude: '', modelFilter: '' };
+  const items = [
+    { mediaId: 'a', projectId: P, kind: 'image', inGrid: true, title: 'Woman posing in heavy rain', prompt: 'neon reflections, 35mm', createdMs: 1, urls: { content: [], poster: [], other: [] } },
+    { mediaId: 'b', projectId: P, kind: 'image', inGrid: true, title: 'Sunny beach', prompt: '', createdMs: 2, urls: { content: [], poster: [], other: [] } },
+  ];
+  const kept = (extra) => H.filterItems(items, { ...base, ...extra }, { done: {}, spots: null }).keep.map((i) => i.mediaId);
+  assert.deepEqual(kept({ keywordInclude: 'neon' }), ['a'], 'a word only in the prompt');
+  assert.deepEqual(kept({ keywordInclude: 'beach' }), ['b'], 'a word only in the title');
+  assert.deepEqual(kept({ keywordExclude: '35mm' }), ['b']);
+  assert.deepEqual(kept({ keywordInclude: '/^neon/' }), ['a'], 'an anchored regex is tried on the prompt and the title on their own');
+  assert.equal(H.matchesKeywords('A Dog', H.compileTerms('dog'), []), true, 'a single string still works');
+});
+
+test('manifest rows: no prompts in storage, filled in for exports from the scanned items', () => {
+  const rows = [{ mediaId: 'a', title: 't', prompt: 'long prompt a' }, { mediaId: 'b', title: 'u', prompt: '' }, { mediaId: 'c', title: 'v' }];
+  const stored = H.withoutPrompts(rows);
+  assert.ok(stored.every((r) => !('prompt' in r)));
+  assert.equal(rows[0].prompt, 'long prompt a', 'the run\'s own rows keep it for the per-run CSV');
+  const out = H.withPrompts(stored, [{ mediaId: 'a', prompt: 'long prompt a' }, { mediaId: 'c', prompt: 'prompt c' }, { mediaId: 'b', prompt: '' }]);
+  assert.deepEqual(out.map((r) => r.prompt), ['long prompt a', undefined, 'prompt c']);
+  assert.deepEqual(H.withPrompts(stored, null), stored);
+  const csv = H.toCsv([{ title: 't', prompt: 'line1\nline2, "q"' }], ['title', 'prompt']);
+  assert.equal(csv, 'title,prompt\r\nt,"line1\nline2, ""q"""\r\n');
+});
+
+// 0.3.22: 569 pictures and sidecars landed loose in Downloads with "Save with: Tampermonkey". The
+// sidecars' file field held the bare name, which only the plain-download fallback returns.
+test('tampermonkeyIssue: Native or Disabled download mode stops a run that wants folders before it starts', () => {
+  const tm = { downloadMode: 'tampermonkey', subfolder: 'Ariadne', folderBySize: true, folderByProject: false, folderByMonth: false };
+  assert.match(H.tampermonkeyIssue(tm, { downloadMode: 'native' }), /Native, which can't make folders.*Download Mode: Browser API/);
+  assert.match(H.tampermonkeyIssue(tm, { downloadMode: 'disabled' }), /Disabled/);
+  assert.equal(H.tampermonkeyIssue(tm, { downloadMode: 'browser' }), null);
+  assert.equal(H.tampermonkeyIssue(tm, {}), null, 'an older Tampermonkey that does not say');
+  assert.equal(H.tampermonkeyIssue(tm, null), null);
+  assert.equal(H.tampermonkeyIssue({ ...tm, downloadMode: 'browser' }, { downloadMode: 'disabled' }), null, 'browser downloads do not use Tampermonkey');
+  assert.equal(H.tampermonkeyIssue({ ...tm, subfolder: '', folderBySize: false }, { downloadMode: 'native' }), null, 'native mode is fine with no folders');
+  assert.match(H.tampermonkeyIssue({ ...tm, subfolder: '', folderBySize: false }, { downloadMode: 'disabled' }), /Disabled/);
+});
+
+test('looseSaveNote: a setting error stops at once, a plain failure after three in a row', () => {
+  const f = 'x.jpg';
+  for (const code of ['not_enabled', 'not_whitelisted', 'not_permitted', 'not_supported', 'unavailable']) {
+    const n = H.looseSaveNote({ code, message: 'GM_download: ' + code }, f, 1);
+    assert.equal(n.stop, true, code);
+    assert.ok(n.text.includes(`(${code})`) && n.text.includes('x.jpg was saved straight into Downloads with no folders') && n.text.includes('Browser API'), n.text);
+  }
+  assert.equal(H.looseSaveNote({ code: 'not_succeeded', message: 'GM_download: not_succeeded' }, f, 1).stop, false);
+  assert.equal(H.looseSaveNote({ code: 'timeout', message: 'GM_download timeout' }, f, 2).stop, false);
+  assert.equal(H.looseSaveNote({ code: 'not_succeeded', message: 'm' }, f, 3).stop, true);
+  assert.match(H.looseSaveNote({ code: '', message: 'GM_download: odd' }, f, 1).text, /download failed \(GM_download: odd\)/);
+});
+
 test('guessCreatedMs prefers [sec,nanos] pairs and ignores pre-2025 noise and byte sizes', () => {
   assert.equal(H.guessCreatedMs([2410295, [1700000000, 0], [1761000000, 10], 1762000000000]), 1761000000 * 1000);
   assert.equal(H.guessCreatedMs([2410295, 3, 'abra_r2v_8s']), null);

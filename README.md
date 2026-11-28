@@ -73,7 +73,7 @@ To get an update straight away:
    **Update** (or **Reinstall**).
 2. **Reload the Flow tab.** An update only takes effect when the page loads again; a tab that
    was already open keeps running the old version.
-3. Check the panel's header. It shows the version, for example **⬇ Flow Export v0.3.20**. The
+3. Check the panel's header. It shows the version, for example **⬇ Flow Export v0.3.22**. The
    [changelog](CHANGELOG.md) lists what changed in each version.
 
 Updating never loses your download history or settings.
@@ -103,8 +103,9 @@ This is the quick way. It saves the files exactly as Flow stores them, usually a
    and comes back when the run is done.
 
 Files land in your Downloads folder, named like
-`2026-10-21_14-03-55 - a red fox in the snow - 0f3a9c2e.png`. Sort the folder by name or
-date to find them.
+`2026-10-21_14-03-55 - a red fox in the snow - 0f3a9c2e.png`: the date, Flow's short title for the
+picture and its ID. Sort the folder by name or date to find them. The full prompt goes in the
+[prompt sidecar](#folders-and-files) if you want it.
 
 **Several projects at once:** in Original mode you can download from more than one project in
 one go. Visit the Flow home page once so the script sees your projects, then go to
@@ -298,7 +299,20 @@ when they're done**. Files still save normally.
 By default, straight into your browser's Downloads folder with no subfolders. For subfolders
 (for example `Downloads/Flow/<project>/<month>/`), go to **Options → Saving & folders**, set
 **Save with → Tampermonkey** and tick **Folder per size**, **Folder per project** or **Folder per month**.
-See [Folders and files](#folders-and-files).
+Tampermonkey itself must be set to make folders too: see [Folders and files](#folders-and-files).
+
+**I chose Save with → Tampermonkey, but the files landed loose in Downloads.**
+Tampermonkey's own download setting is the usual cause. Its **Native** download mode can't make
+folders, **Disabled** refuses every download, and **Browser API** works only once you've confirmed
+the browser's downloads permission. When Tampermonkey refuses a file, the script still saves it as a
+plain download so nothing is lost, and before 0.3.22 it did that without a word, for the whole run.
+Since 0.3.22 a run won't start while Tampermonkey's mode is Native or Disabled, and it stops after
+the first file Tampermonkey refuses, with the reason in the log. To fix it, open the Tampermonkey icon →
+**Dashboard** → **Settings**, set **Config mode** to **Advanced** if you don't see a **Downloads BETA**
+section, set **Download Mode** to **Browser API**, then click the notification Tampermonkey shows and
+**Confirm** the permission. Under **Whitelisted File Extensions**, make sure
+`jpg png webp mp4 txt json csv` are listed. Then reload the Flow tab and press **Test 1**: the log
+line should start with your base folder, for example `✔ Ariadne/Upscaled2K/…`.
 
 **Chrome asked whether this site can download multiple files.**
 Click **Allow**. Chrome asks this once per site. If you clicked **Block** by mistake, click the
@@ -381,22 +395,36 @@ Under **Options → Saving & folders**:
   those for the saved quality: `Upscaled2K` (or `Upscaled4K`, `Upscaled1080p`, after the size you
   chose) for upscaled copies, `Original1K` for original pictures and `Original` for original clips,
   so a folder watcher can take the upscales and leave the originals. It also gives upscaled runs a reliable
-  "saved to disk" signal. Tampermonkey may ask you once to allow file extensions (Dashboard →
-  Settings → Downloads BETA: add `jpg png webp mp4 txt json csv`). If this mode fails for a
-  file, the script falls back to a plain browser download so nothing is lost.
-- **File name:** date first (default) or prompt first:
-  `YYYY-MM-DD_HH-MM-SS - <prompt> - <id>.jpg|png|mp4`.
-- **Prompt sidecar** (Tampermonkey mode) writes a `.txt` (prompt, date, project, model,
-  quality) or `.json` (full details) next to each file.
+  "saved to disk" signal.
+- **Folders need Tampermonkey's Browser API download mode.** In the Tampermonkey icon → **Dashboard**
+  → **Settings** (Config mode **Advanced**) → **Downloads BETA**: set **Download Mode** to **Browser
+  API** and confirm the downloads permission when Tampermonkey asks (click its notification, then
+  **Confirm**); add `jpg png webp mp4 txt json csv` to **Whitelisted File Extensions**. Tampermonkey's
+  [FAQ](https://www.tampermonkey.net/faq.php?q=Q302) gives the same steps. Its **Native** mode saves
+  files but can't make folders, and **Disabled** saves nothing, so a run won't start in either while
+  folders are ticked; the **Saving & folders** heading shows a warning then. If Tampermonkey refuses a
+  file during a run, the script saves it as a plain browser download so nothing is lost, says why in
+  the log, and stops the run so the rest don't land loose too.
+- **File name:** date first (default) or title first:
+  `YYYY-MM-DD_HH-MM-SS - <title> - <id>.jpg|png|mp4`. The title is Flow's short title for the
+  picture (for example "Woman posing in heavy rain"), kept short so names stay safe; the full prompt
+  is in the sidecar.
+- **Prompt sidecar** writes a `.txt` or `.json` next to each file, in either Save with mode. The
+  `.txt` has the title, date, project, media ID, kind, model, quality and file, then the full prompt
+  as typed in Flow, on as many lines as it takes. The `.json` has everything the script read about the
+  item: `title`, the full `prompt`, `createdMs`, `kind`, `model`, `inputs` (the pictures it was made
+  from) and more, without the signed download links. Uploads have no prompt.
 - **CSV manifest after each run** writes `manifest-<timestamp>.csv` with media ID, project,
-  prompt, created time, kind, model, quality, file name, size and status. **Tools → Manifest
-  (CSV)** / **(JSON)** exports everything ever saved.
+  title, full prompt, created time, kind, model, quality, file name, size and status. **Tools → Manifest
+  (CSV)** / **(JSON)** exports everything ever saved. Prompts aren't kept in Tampermonkey's storage
+  (they can be long, and the history holds up to 20,000 rows), so these two fill in the prompt for the
+  items the last Scan in the tab read; Scan first to get them.
 
 ### Filters
 
 **Options → Filters** narrows the date range and types further: **Prompt contains** / **but not**
 (comma-separated terms, any of them matches; wrap a term in `/slashes/` for a regular
-expression), **Model contains** (e.g. `NARWHAL`, `GEM_PIX`, `veo`, `abra`), and **Leave out my
+expression; a term counts if it's in the full prompt or in Flow's short title), **Model contains** (e.g. `NARWHAL`, `GEM_PIX`, `veo`, `abra`), and **Leave out my
 uploaded reference images** (experimental: skips items that have no generation record).
 
 Only pictures shown in the project grid are downloaded by default. Flow's listing holds more,
@@ -508,4 +536,7 @@ npm run harness          # serve this folder, then open http://localhost:8765/te
 project grid with hover menus, including a failing upscale and a fake daily limit, so the whole
 panel can be exercised without touching Google. Add `&lim=vague` to word the limit as a plain
 failure, `&lim=grey` to grey out the upscale entries instead, `&lim=none` for no failures or
-limit, and `&plan=4k` to unlock the 4K entries.
+limit, and `&plan=4k` to unlock the 4K entries. `&tm=native` or `&tm=disabled` sets Tampermonkey's
+Download Mode as `GM_info` reports it, and `&tm=deny` makes every `GM_download` fail the way a missing
+downloads permission does (`not_permitted`). The fake `GM_download` keeps each file's name and blob
+URL in `window.__gm`, so a sidecar can be read back.

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.22 — 2026-11-28
+
+- **The full prompt goes in the sidecars.** The `.json` sidecar's `item` now has a `prompt` field with the prompt as typed in Flow, beside `title`, which is Flow's short auto title (for example "Woman posing in heavy rain"). The `.txt` sidecar starts with `Title:` and ends with the full prompt under `Prompt:`, on as many lines as it takes (it used to show only the title, labelled "Prompt / title"). The per-run CSV manifest has a new `prompt` column.
+- **Prompt contains / but not** now look in the full prompt as well as the title.
+- File names are unchanged: they keep the short title, never the long prompt. The File name choices now say "title" instead of "prompt".
+- Prompts aren't kept in Tampermonkey's storage, so the history doesn't grow. **Tools → Manifest (CSV)** and **(JSON)** fill them in from the last Scan in the tab.
+- **Fix: with Save with → Tampermonkey, a whole run could land loose in Downloads without a word.** When Tampermonkey refuses a download (its Download Mode is Disabled, Browser API without the downloads permission, or a file type that isn't whitelisted), the script saves the file as a plain download so nothing is lost, but it never said so and carried on, file after file. Now the log says what Tampermonkey refused and what to change, the manifest's status says "without folders", and the run stops: at once for a setting error, after three in a row otherwise.
+- **A Tampermonkey-mode run with folders won't start while Tampermonkey's Download Mode is Native or Disabled.** Native saves files but can't make folders. The **Saving & folders** heading shows a warning then, and the note under it gives Tampermonkey's settings for folders (Download Mode: Browser API, the downloads permission confirmed, the file types whitelisted). Sidecars are written in either Save with mode; the old note said they needed Tampermonkey mode.
+- Harness: `&tm=native`, `&tm=disabled` and `&tm=deny` exercise the above.
+
 ## 0.3.21 — 2026-11-09
 
 - **Folder per size.** A new tick under **Saving & folders** (Tampermonkey mode) puts each save into a folder named
