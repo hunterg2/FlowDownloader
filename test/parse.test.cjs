@@ -717,4 +717,20 @@ test('run bar: the end of a run shows what really happened', () => {
   assert.equal(H.finalRunBar(probe, 0, 0, 100, false).name, 'This run');
 });
 
+test('size menu: a picture already 2K uses its original, and only a greyed size at or below the wanted one is the limit', () => {
+  const e = (text, disabled) => ({ text, disabled: !!disabled });
+  // Nano Banana 3 pictures (live, 2026-12-13): made at 2K, upscales only to 4K and 8K, both locked on the plan
+  const native = H.readSizeMenu([e('2K Original size (2K)'), e('4K Upscaled', 1), e('8K Upscaled', 1)], '2K', 'Upscal');
+  assert.equal(native.native, 0);
+  assert.deepEqual(native.limitGreyed, []);
+  // older 1K pictures: upscale to 2K as before
+  assert.deepEqual(H.readSizeMenu([e('1K Original size'), e('2K Upscaled'), e('4K Upscaled', 1)], '2K', 'Upscal'), { native: -1, limitGreyed: [] });
+  // 2K greyed out is still read as the limit
+  assert.deepEqual(H.readSizeMenu([e('1K Original size'), e('2K Upscaled', 1), e('4K Upscaled', 1)], '2K', 'Upscal').limitGreyed, ['2K Upscaled']);
+  // videos: a 720p original never stands in for 1080p, and the GIF never counts
+  assert.equal(H.readSizeMenu([e('270p Animated GIF'), e('720p Original size'), e('1080p Upscaled')], '1080p', 'Upscal').native, -1);
+  assert.equal(H.sizeRank('2K Original size (2K)'), 2000);
+  assert.equal(H.sizeRank('1080p Upscaled'), 1080);
+});
+
 console.log(`\n${passed} test(s) passed${process.exitCode ? ', with failures' : ''}.`);

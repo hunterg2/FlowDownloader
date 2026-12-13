@@ -73,7 +73,7 @@ To get an update straight away:
    **Update** (or **Reinstall**).
 2. **Reload the Flow tab.** An update only takes effect when the page loads again; a tab that
    was already open keeps running the old version.
-3. Check the panel's header. It shows the version, for example **⬇ Flow Export v0.3.22**. The
+3. Check the panel's header. It shows the version, for example **⬇ Flow Export v0.3.23**. The
    [changelog](CHANGELOG.md) lists what changed in each version.
 
 Updating never loses your download history or settings.
@@ -136,6 +136,9 @@ Good to know:
 
 - Upscaled files get a tag in their name, such as `[2K Upscaled]` or `[1080p Upscaled]`. If
   Flow saves a file under its own name instead, the script still records it as done.
+- **Pictures Flow already made at 2K** (newer models, where the menu shows **2K Original size
+  (2K)**) need no upscale. The script saves their original as the 2K copy, tagged `[2K Original]`,
+  in the same folder as the 2K upscales. These are quick and don't count towards the daily limit.
 - **Flow limits how many upscales you can do per day.** When Flow says the limit is reached,
   the run stops (or carries on with originals, if you choose that under **Options →
   Upscaling → On the daily limit**) and upscaling pauses for 24 hours. The top strip shows how

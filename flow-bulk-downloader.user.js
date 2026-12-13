@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Flow Bulk Downloader
 // @namespace    https://github.com/hunterg2/FlowDownloader
-// @version      0.3.22
+// @version      0.3.23
 // @description  Bulk-download every image/video in your Google Flow projects created since a chosen date, at original or upscaled quality, with manifests, folders, filters and rate-limit handling. Runs entirely inside your signed-in flow.google.com tab.
 // @author       hunterg2
 // @homepageURL  https://github.com/hunterg2/FlowDownloader
@@ -67,7 +67,7 @@
 
   const IS_NODE = typeof module !== 'undefined' && module.exports && typeof window === 'undefined';
   const PAGE = typeof unsafeWindow !== 'undefined' ? unsafeWindow : (typeof window !== 'undefined' ? window : {});
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.22';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.23';
 
   // ---------------------------------------------------------------------------
   // Pure helpers (also exported for unit tests)
@@ -850,6 +850,20 @@
     };
     return Object.keys(p || {}).sort().map((k) => `${label(k)} ${fmtHuman(p[k].createdMs)}`).join(' · ');
   }
+  /** 2000 for "2K", 1080 for "1080p", 0 when the text names no size. */
+  function sizeRank(t) { const m = String(t || '').match(/(\d+)\s*(k|p)\b/i); if (!m) return 0; const n = parseInt(m[1], 10); return m[2].toLowerCase() === 'k' ? n * 1000 : n; }
+  /** Reads Flow's Download submenu, entries [{ text, disabled }], for the size wanted. native: the index of
+   *  an original-size entry already at that size or more (newer models make 2K pictures, and Flow then
+   *  offers "2K Original size (2K)" with only 4K and 8K as upscales), else -1. limitGreyed: the greyed-out
+   *  upscale entries at or below that size, which is how Flow can show its daily limit; bigger sizes
+   *  greyed out are only locked on the plan, never the limit. */
+  function readSizeMenu(entries, wantSize, upscaleLabel) {
+    let labelRe; try { labelRe = new RegExp(escapeRe(upscaleLabel || 'upscal'), 'i'); } catch (e) { labelRe = /upscal/i; }
+    const want = sizeRank(wantSize);
+    const native = entries.findIndex((e) => !e.disabled && !/gif/i.test(e.text) && !labelRe.test(e.text) && want > 0 && sizeRank(e.text) >= want);
+    const limitGreyed = entries.filter((e) => e.disabled && labelRe.test(e.text) && !/gif/i.test(e.text) && sizeRank(e.text) <= want).map((e) => e.text);
+    return { native, limitGreyed };
+  }
 
   const helpers = {
     isUuid, epochMs, tsPairMs, guessCreatedMs, parseBatchResponse, extractItems, readAssetEntry, readRecord,
@@ -858,7 +872,7 @@
     formatSidecarText, formatSidecarJson, withoutPrompts, withPrompts, tampermonkeyIssue, looseSaveNote,
     savedEntry, folderItems, countSaved, folderQualityLabel, barPct, runBarInfo, finalRunBar, folderBarInfo,
     gridRanks, estimateRunMs, upscaleFailureStep, planRun, describePlan, fmtDuration, describeMatches, wantsUpscale, upscalable, offGrid, isUploadedFile, anyUpscale, pickUpscaleSize, doneKey, thumbUrl,
-    groupDeferred, markKey, markState, filterItems, spotKey, spotFor, holdSpot, advanceSpot, rewindSpots, seedSpots, describeSpots,
+    groupDeferred, markKey, markState, sizeRank, readSizeMenu, filterItems, spotKey, spotFor, holdSpot, advanceSpot, rewindSpots, seedSpots, describeSpots,
   };
   if (IS_NODE) { module.exports = helpers; return; }
 
@@ -1161,7 +1175,9 @@
     return saveText(formatSidecarText(item, sidecarInfo(item, result)), base + '.txt', settings);
   }
 
-  async function downloadItem(item, settings, log) {
+  /** as: { size: '2K', label } when Flow's menu says the original is already that size: the file then
+   *  goes with that size's saves, and a picture that decodes smaller than that is refused, not saved. */
+  async function downloadItem(item, settings, log, as) {
     let urls = item.urls;
     try {
       const fresh = await resolveUrls(item.mediaId, settings);
@@ -1180,9 +1196,16 @@
     if (/text\/html/i.test(mime)) throw new Error('got an HTML page instead of media (signed URL rejected — are you signed in?)');
     let ext = extFromMime(mime, item.kind);
     try { ext = sniffExt(new Uint8Array(await blob.slice(0, 16).arrayBuffer())) || ext; } catch (e) { /* ignore */ }
-    const name = buildFileName(item, ext, settings.namePattern, viaPoster ? 'preview' : '');
-    const rel = buildRelPath(item, name, pathOptsFor(item, settings, false));
+    if (as) {
+      if (viaPoster) throw new Error(`Flow lists it at ${as.size}, but only a preview could be fetched`);
+      let long = 0;
+      try { const bm = await PAGE.createImageBitmap(blob); long = Math.max(bm.width, bm.height); if (bm.close) bm.close(); } catch (e) { /* can't decode here: trust Flow's menu */ }
+      if (long && long < sizeRank(as.size) * 0.85) throw new UpscaleDeferError(`Flow's menu says ${as.label}, but the original it served is only ${long} px on its long side`);
+    }
+    const name = buildFileName(item, ext, settings.namePattern, viaPoster ? 'preview' : as ? as.label : '');
+    const rel = buildRelPath(item, name, pathOptsFor(item, settings, !!as, as && as.size));
     const saved = await saveBlob(blob, rel, settings);
+    if (as) return { name, path: saved.path, bytes: blob.size, how: saved.how, fellBack: saved.fellBack, viaPoster: false, upscaled: true, native: true, size: as.size, qualityLabel: as.label };
     return { name, path: saved.path, bytes: blob.size, how: saved.how, fellBack: saved.fellBack, viaPoster, upscaled: false, qualityLabel: viaPoster ? 'preview' : 'original' };
   }
 
@@ -1509,17 +1532,21 @@
       let chosenText = 'direct download', upscaled = false;
       if (sub) {
         lastMenuTexts = sub.map(textOf);
+        const wantSize = pickUpscaleSize(item.kind, settings);
+        const sizes = readSizeMenu(sub.map((el) => ({ text: textOf(el), disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' })), wantSize, settings.upscaleLabel);
+        if (sizes.native >= 0) {
+          // Already this size in Flow (e.g. "2K Original size (2K)"): no upscale needed, the original is the file.
+          pressEscape();
+          return { native: true, nativeText: textOf(sub[sizes.native]) };
+        }
         const chosen = pickResolutionItem(sub, settings, item.kind);
         if (!chosen) {
           pressEscape();
-          const labelRe = new RegExp(escapeRe(settings.upscaleLabel || 'upscal'), 'i');
-          const grey = sub.filter((el) => labelRe.test(textOf(el)) && !/gif/i.test(textOf(el)) && (!!el.disabled || el.getAttribute('aria-disabled') === 'true'));
-          if (grey.length) throw new UpscaleLimitError(grey.map(textOf).join(', '), `Flow's upscale entries are greyed out (${grey.map(textOf).join(', ')}), so no upscales are left`);
-          throw new Error('no upscaled entry found in: ' + lastMenuTexts.join(' | '));
+          if (sizes.limitGreyed.length) throw new UpscaleLimitError(sizes.limitGreyed.join(', '), `Flow's upscale entries are greyed out (${sizes.limitGreyed.join(', ')}), so no upscales are left`);
+          throw new UpscaleDeferError(`Flow's menu offers no ${wantSize} for this picture (${lastMenuTexts.join(' | ')})`);
         }
         chosenText = textOf(chosen); upscaled = true;
         const gotSize = (chosenText.match(/\d+\s*[kp]\b/i) || [''])[0];
-        const wantSize = pickUpscaleSize(item.kind, settings);
         if (gotSize && savedSize && doneKey('', true, gotSize) !== doneKey('', true, wantSize) && savedSize(gotSize)) {
           pressEscape(); // e.g. 4K is locked on this plan and its 2K is already saved
           throw new UpscaleDeferError(`${wantSize} isn't available in Flow's menu, and its ${gotSize.replace(/\s+/g, '')} is already saved`);
@@ -1882,8 +1909,14 @@
             const attemptAt = Date.now();
             try {
               r = await uiDownloadUpscaled(it, settings, (size) => !!done[doneKey(it.mediaId, true, size)]);
-              if (!r.upscaled) { noUpscale = true; log(`  Flow's menu offers no upscaled sizes for ${it.mediaId.slice(0, 8)} (e.g. an uploaded picture); saved at original quality and counted as done`); }
-              if (r.upscaled) {
+              if (r.native) {
+                const size = pickUpscaleSize(it.kind, settings);
+                activity(`Already ${size} in Flow; downloading the original…`);
+                const how = r.nativeText;
+                r = await downloadItem(it, settings, log, { size, label: `${size} Original` });
+                log(`  ${it.mediaId.slice(0, 8)} is already ${size} in Flow ("${how}"), so its original was saved as the ${size} copy; no upscale used`);
+              } else if (!r.upscaled) { noUpscale = true; log(`  Flow's menu offers no upscaled sizes for ${it.mediaId.slice(0, 8)} (e.g. an uploaded picture); saved at original quality and counted as done`); }
+              if (r.upscaled && !r.native) {
                 upscalesDone++; recordUpscale(); upFailStreak = 0;
                 if (probing) { probing = false; store.set('fbd.upscaleLimitAt', 0); log('✔ That upscale worked, so the recorded limit is over. Carrying on.'); }
                 const pauseMs = Math.max(0, settings.upscalePauseSec || 0) * 1000;
@@ -1953,7 +1986,7 @@
             file: r.path || r.name, bytes: r.bytes || '', flowSizeBytes: it.sizeBytes || '',
             status: (r.flowNamed ? 'saved by Flow' : (upscaleFailed ? 'original (upscale failed)' : 'saved')) + (r.fellBack ? ` without folders (Tampermonkey: ${r.fellBack.code || r.fellBack.message})` : ''),
           });
-          log(`✔ ${r.path || r.name}${r.flowNamed ? '' : ` (${(r.bytes / 1024).toFixed(0)} KB${r.viaPoster ? ', preview quality' : ''}${r.upscaled ? ', upscaled' : ''}${r.fellBack ? ', no folders' : ''})`}`);
+          log(`✔ ${r.path || r.name}${r.flowNamed ? '' : ` (${(r.bytes / 1024).toFixed(0)} KB${r.viaPoster ? ', preview quality' : ''}${r.native ? `, ${r.size} original` : r.upscaled ? ', upscaled' : ''}${r.fellBack ? ', no folders' : ''})`}`);
           if (looseStop) {
             log(`Stopping this run so the rest don't land loose in Downloads too (${loose} file(s) saved without folders). Fix Tampermonkey's download setting as above, then run again; what was saved counts as done.`);
             notifyUser(settings, 'Flow Bulk Downloader', 'Stopped: Tampermonkey saved files without folders. See the log.');

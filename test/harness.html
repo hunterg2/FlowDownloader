@@ -183,6 +183,8 @@ Upscale #2 fails with a toast and every upscale after the 3rd successful one hit
       activeTile = t; const r = e.target.getBoundingClientRect();
       submenu.innerHTML = __H(isVideoAt(i) // Flow's video menu (verified 2026-10-23): GIF, 720p original, 1080p and 4K upscaled
         ? '<div role="menuitem" data-res="GIF">270p Animated GIF</div><div role="menuitem" data-res="720p">720p Original size</div><div role="menuitem" data-res="1080p">1080p Upscaled</div><div role="menuitem" data-res="4Kv" aria-disabled="true" style="opacity:.4">4K Upscaled</div>'
+        : i === 2 // a picture made at 2K (Flow's menu for Nano Banana 3, seen 2026-12-13)
+        ? '<div role="menuitem" data-res="2Knative">2K Original size (2K)</div><div role="menuitem" data-res="4K" aria-disabled="true" style="opacity:.4">4K Upscaled</div><div role="menuitem" data-res="8K" aria-disabled="true" style="opacity:.4">8K Upscaled</div>'
         : `<div role="menuitem" data-res="1K">1K Original</div><div role="menuitem" data-res="2K"${LIM === 'grey' && upscaleOk >= 3 ? ' aria-disabled="true" style="opacity:.4"' : ''}>2K Upscaled</div><div role="menuitem" data-res="4K"${window.__plan4k ? '' : ' aria-disabled="true" style="opacity:.4"'}>4K Upscaled</div>`);
       menu.style.left = r.left + 'px'; menu.style.top = (r.bottom + 4) + 'px'; menu.style.display = 'block'; submenu.style.display = 'none';
     });

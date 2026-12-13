@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.23 — 2026-12-13
+
+- **Fix: 2K runs stopped at pictures Flow already made at 2K, and paused upscaling for 24 hours.** Newer models (Nano Banana 3) make 2K pictures, so Flow's Download menu shows **2K Original size (2K)** with only **4K** and **8K Upscaled**, both locked on most plans. The script found no 2K Upscaled entry, read the greyed-out 4K and 8K as "no upscales left", and recorded the daily limit after 97 upscales. Now it saves those pictures' original as the 2K copy (tagged `[2K Original]`, in the same folder as the 2K upscales, counted as done at 2K). That's quick and doesn't count towards Flow's daily limit. If the file it gets is smaller than 2K, the picture is deferred instead.
+- **Only a greyed-out entry at or below the size you want counts as the limit.** A greyed 4K or 8K is just locked on the plan. A menu with no entry for your size now defers that picture with the menu's text, instead of stopping the run.
+- Harness: the third picture acts like a 2K-made one.
+
 ## 0.3.22 — 2026-11-28
 
 - **The full prompt goes in the sidecars.** The `.json` sidecar's `item` now has a `prompt` field with the prompt as typed in Flow, beside `title`, which is Flow's short auto title (for example "Woman posing in heavy rain"). The `.txt` sidecar starts with `Title:` and ends with the full prompt under `Prompt:`, on as many lines as it takes (it used to show only the title, labelled "Prompt / title"). The per-run CSV manifest has a new `prompt` column.
