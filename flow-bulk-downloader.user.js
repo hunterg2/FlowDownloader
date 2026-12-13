@@ -854,6 +854,11 @@
     };
     return Object.keys(p || {}).sort().map((k) => `${label(k)} ${fmtHuman(p[k].createdMs)}`).join(' · ');
   }
+  /** How long a run's lock counts after its last heartbeat (every 10 s). Chrome slows timers in a tab
+   *  hidden for a while to about once a minute, so this allows for that; a closed tab frees it then. */
+  const RUN_LOCK_STALE_MS = 150000;
+  /** Whether another tab's run lock should stop this tab starting a run. */
+  function runLockBlocks(lock, myId, now) { return !!(lock && lock.id && lock.id !== myId && now - (lock.at || 0) < RUN_LOCK_STALE_MS); }
   /** 2000 for "2K", 1080 for "1080p", 0 when the text names no size. */
   function sizeRank(t) { const m = String(t || '').match(/(\d+)\s*(k|p)\b/i); if (!m) return 0; const n = parseInt(m[1], 10); return m[2].toLowerCase() === 'k' ? n * 1000 : n; }
   /** Reads Flow's Download submenu, entries [{ text, disabled }], for the size wanted. native: the index of
@@ -876,7 +881,7 @@
     formatSidecarText, formatSidecarJson, withoutPrompts, withPrompts, tampermonkeyIssue, looseSaveNote,
     savedEntry, folderItems, countSaved, folderQualityLabel, barPct, runBarInfo, finalRunBar, folderBarInfo,
     gridRanks, estimateRunMs, upscaleFailureStep, planRun, describePlan, fmtDuration, describeMatches, wantsUpscale, upscalable, offGrid, isUploadedFile, anyUpscale, pickUpscaleSize, doneKey, thumbUrl,
-    groupDeferred, markKey, markState, sizeRank, readSizeMenu, filterItems, spotKey, spotFor, holdSpot, advanceSpot, rewindSpots, seedSpots, describeSpots,
+    groupDeferred, markKey, markState, sizeRank, readSizeMenu, runLockBlocks, filterItems, spotKey, spotFor, holdSpot, advanceSpot, rewindSpots, seedSpots, describeSpots,
   };
   if (IS_NODE) { module.exports = helpers; return; }
 
@@ -925,6 +930,17 @@
   function saveSettings(s) { store.set('fbd.settings', s); }
   function loadDone() { return store.get('fbd.done', {}); }
   function saveDone(d) { store.set('fbd.done', d); }
+  /** Records one save on top of what's stored now, so a save another tab made meanwhile isn't overwritten. */
+  function recordDone(done, k, entry) {
+    const fresh = loadDone(); fresh[k] = entry; saveDone(fresh);
+    for (const x in fresh) if (!(x in done)) done[x] = fresh[x];
+    done[k] = entry;
+  }
+  // One run at a time across tabs: two runs overwrite each other's history and share Flow's upscale limit.
+  const TAB_ID = Math.random().toString(36).slice(2, 10);
+  const RUN_LOCK_KEY = 'fbd.runLock';
+  const takeRunLock = () => store.set(RUN_LOCK_KEY, { id: TAB_ID, at: Date.now() });
+  const dropRunLock = () => { const l = store.get(RUN_LOCK_KEY, null); if (l && l.id === TAB_ID) store.set(RUN_LOCK_KEY, null); };
   function loadSpots() { return store.get('fbd.spots', {}); }
   function saveSpots(s) { store.set('fbd.spots', s); }
   function loadProjects() { return store.get('fbd.projects', {}); }
@@ -1810,7 +1826,15 @@
     const log = ui.log;
     const runStamp = Date.now();
     const rows = [];
+    let lockTimer = null;
     try {
+      const other = store.get(RUN_LOCK_KEY, null);
+      if (runLockBlocks(other, TAB_ID, Date.now())) {
+        log(`⚠ Not starting: another Flow tab is already running a download (last seen ${Math.max(1, Math.round((Date.now() - other.at) / 1000))} s ago). Two runs at once overwrite each other's history and share the upscale limit. Stop that one first; if that tab was closed, wait ${Math.ceil(RUN_LOCK_STALE_MS / 60000)} minutes.`);
+        ui.finish('Not started: another Flow tab is downloading.');
+        return;
+      }
+      takeRunLock(); lockTimer = setInterval(takeRunLock, 10000);
       const tmIssue = tampermonkeyIssue(settings, typeof GM_info !== 'undefined' ? GM_info : null);
       if (tmIssue) { log(`⚠ Not starting: ${tmIssue}`); ui.finish('Not started: Tampermonkey would save the files without folders. The log says what to change.'); return; }
       const s = await scan(settings, log);
@@ -1979,8 +2003,7 @@
           noteSave(r, r.path || r.name);
           try { const sc = await writeSidecar(it, r, settings); noteSave(sc, sc && sc.path); } catch (e) { log(`  sidecar failed: ${e.message}`); }
           ok++; failStreak = 0;
-          done[doneKey(it.mediaId, !!r.upscaled, r.size)] = { name: r.path || r.name, at: Date.now(), project: it.projectId, bytes: r.bytes, upscaled: !!r.upscaled, quality: r.qualityLabel || (r.upscaled ? 'upscaled' : 'original'), upscaleFailed, noUpscale };
-          saveDone(done);
+          recordDone(done, doneKey(it.mediaId, !!r.upscaled, r.size), { name: r.path || r.name, at: Date.now(), project: it.projectId, bytes: r.bytes, upscaled: !!r.upscaled, quality: r.qualityLabel || (r.upscaled ? 'upscaled' : 'original'), upscaleFailed, noUpscale });
           // Only a save at the quality this run was after moves the spot; an original saved instead of a 2K holds it.
           if (!noUpscale && doneKey(it.mediaId, !!r.upscaled, r.size) !== markKey(it, settings)) holdSpot(held, it, settings);
           else if (!opts.limit && advanceSpot(spots, it, settings, held, Date.now())) saveSpots(spots);
@@ -2024,6 +2047,7 @@
       log(`Error: ${e.message}`);
       ui.finish(`Error: ${e.message}`);
     } finally {
+      if (lockTimer) { clearInterval(lockTimer); dropRunLock(); }
       running = false;
       ui.setRunning(false);
     }

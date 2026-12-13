@@ -733,6 +733,14 @@ test('size menu: a picture already 2K uses its original, and only a greyed size 
   assert.equal(H.sizeRank('1080p Upscaled'), 1080);
 });
 
+test('run lock: another tab running blocks a start; its own lock, none, or a stale one does not', () => {
+  const now = 1_000_000_000;
+  assert.equal(H.runLockBlocks({ id: 'other', at: now - 20000 }, 'me', now), true);
+  assert.equal(H.runLockBlocks({ id: 'me', at: now - 20000 }, 'me', now), false);
+  assert.equal(H.runLockBlocks(null, 'me', now), false);
+  assert.equal(H.runLockBlocks({ id: 'other', at: now - 10 * 60000 }, 'me', now), false); // that tab was closed
+});
+
 test('estimates: pictures that look made at 2K (about 3 MB) are not counted as upscales', () => {
   const st = { quality: 'upscaled', imageUpscale: '2K', images: true, upscalePauseSec: 8, delayMs: 400 };
   const now = Date.UTC(2026, 11, 13, 20);
