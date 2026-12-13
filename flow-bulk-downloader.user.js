@@ -623,9 +623,13 @@
     const perUp = (avgUpscaleMs || 12000) + extra, perVideoUp = (avgVideoUpscaleMs || 45000) + extra;
     const perOrig = 1500 + delay;
     let ms = 0;
-    for (const it of items) ms += !upscalable(it, settings) ? perOrig : it.kind === 'video' ? perVideoUp : perUp;
+    for (const it of items) ms += !upscalable(it, settings) ? perOrig : likelyMadeAtSize(it, settings) ? perOrig + 1000 : it.kind === 'video' ? perVideoUp : perUp;
     return ms;
   }
+  /** Pictures Flow made at 2K (Nano Banana 3) are about 3 MB in the listing, where a 1K one is under 1 MB.
+   *  The run only knows for sure from the tile's menu; this is for the time estimates, which these
+   *  pictures shouldn't eat into, since they need no upscale. */
+  function likelyMadeAtSize(it, settings) { return it.kind === 'image' && sizeRank(pickUpscaleSize('image', settings)) <= 2000 && (it.sizeBytes || 0) >= 1800000; }
   // How long to wait before trying a picture again after Flow says "Upscaling failed!".
   const UPSCALE_RETRY_WAITS_SEC = [60, 300, 900];
   /** What to do after a failed upscale. streak counts the failures in a row, this one included;
@@ -656,7 +660,7 @@
     let t = lim.now, head = 0, ups = 0, wanted = 0, fullMs = 0, stopped = false, runCapped = false, blockedAt = 0;
     let blocked = lim.pausedUntil > lim.now ? 'paused' : ''; // runDownload checks the pause once, at the start
     for (const it of items) {
-      const ms = estimateRunMs([it], settings, avgUpscaleMs, avgVideoUpscaleMs), up = upscalable(it, settings);
+      const ms = estimateRunMs([it], settings, avgUpscaleMs, avgVideoUpscaleMs), up = upscalable(it, settings) && !likelyMadeAtSize(it, settings);
       fullMs += ms;
       if (up) wanted++;
       if (stopped) continue;

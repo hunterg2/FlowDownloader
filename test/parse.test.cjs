@@ -733,4 +733,16 @@ test('size menu: a picture already 2K uses its original, and only a greyed size 
   assert.equal(H.sizeRank('1080p Upscaled'), 1080);
 });
 
+test('estimates: pictures that look made at 2K (about 3 MB) are not counted as upscales', () => {
+  const st = { quality: 'upscaled', imageUpscale: '2K', images: true, upscalePauseSec: 8, delayMs: 400 };
+  const now = Date.UTC(2026, 11, 13, 20);
+  const small = Array.from({ length: 4 }, (_, i) => ({ kind: 'image', mediaId: 's' + i, sizeBytes: 950000 }));
+  const big = Array.from({ length: 6 }, (_, i) => ({ kind: 'image', mediaId: 'b' + i, sizeBytes: 3100000 }));
+  const p = H.planRun(small.concat(big), st, { now, perDay: 2, log: [] });
+  assert.equal(p.wanted, 4); // only the 1K ones need an upscale
+  assert.ok(H.estimateRunMs(big, st, 12000) < H.estimateRunMs(big.slice(0, 1).map((b) => ({ ...b, sizeBytes: 900000 })), st, 12000) * 2);
+  // 4K wanted: a 2K picture still needs its upscale
+  assert.equal(H.planRun(big, { ...st, imageUpscale: '4K' }, { now, perDay: 0, log: [] }).wanted, 6);
+});
+
 console.log(`\n${passed} test(s) passed${process.exitCode ? ', with failures' : ''}.`);
