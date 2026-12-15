@@ -466,7 +466,7 @@ Under **Options → Upscaling**:
 - **Picture size:** 2K (default), or 4K if your Flow plan allows it. **Video size:** 1080p
   (default), or 4K if your plan allows it.
 - Video upscales take longer, so they get three times the **Upscale timeout** (Tools → Advanced).
-- **Pause between** upscales (default 8 s) and **Max per run** keep each run modest.
+- **Pause between** upscales: a random time between its two numbers (default 3 and 5 s; set both the same for a fixed pause). It and **Max per run** keep each run modest.
 - **Daily cap:** stops before Flow's daily limit, using the script's own count of the last
   24 hours. Time estimates use it too. Leave it at 0 to use the limit learned the last time
   Flow stopped a run (shown on the Upscaling heading as *Flow's limit ≈N a day*).

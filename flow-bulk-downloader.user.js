@@ -621,10 +621,18 @@
    *  generated one's is Flow's short title for it. Flow's menu offers no upscaled sizes for these, so a saved original counts. */
   function isUploadedFile(it) { return /^[^\n/\\]{1,120}\.(jpe?g|png|webp|gif|heic|heif|avif|bmp|tiff?)$/i.test(it.title || ''); }
   function anyUpscale(settings) { return settings.quality === 'upscaled' || settings.videoQuality === 'upscaled'; }
+  /** The pause after each upscale, in seconds: a random time between Pause between's two numbers. */
+  function upscalePauseRange(settings) {
+    const lo = Math.max(0, Number(settings.upscalePauseMinSec) || 0);
+    return [lo, Math.max(lo, Number(settings.upscalePauseMaxSec) || 0)];
+  }
+  function upscalePauseMs(settings, rand = Math.random) { const [lo, hi] = upscalePauseRange(settings); return Math.round((lo + (hi - lo) * rand()) * 1000); }
+  function upscalePauseText(settings) { const [lo, hi] = upscalePauseRange(settings); return lo === hi ? `${lo} s` : `${lo}–${hi} s`; }
   /** Rough duration of a run over these items with the current pacing, in ms. */
   function estimateRunMs(items, settings, avgUpscaleMs, avgVideoUpscaleMs) {
     const delay = Math.max(0, settings.delayMs || 0);
-    const extra = 3000 + Math.max(0, settings.upscalePauseSec || 0) * 1000 + delay;
+    const [pLo, pHi] = upscalePauseRange(settings);
+    const extra = 3000 + (pLo + pHi) / 2 * 1000 + delay;
     const perUp = (avgUpscaleMs || 12000) + extra, perVideoUp = (avgVideoUpscaleMs || 45000) + extra;
     const perOrig = 1500 + delay;
     let ms = 0;
@@ -904,7 +912,7 @@
     detectModel, promptText, compileTerms, matchesKeywords, csvEscape, toCsv, countSince, inferLearned, fmtMonth,
     formatSidecarText, formatSidecarJson, withoutPrompts, withPrompts, tampermonkeyIssue, looseSaveNote,
     savedEntry, folderItems, countSaved, folderQualityLabel, barPct, runBarInfo, finalRunBar, folderBarInfo,
-    gridRanks, estimateRunMs, upscaleFailureStep, planRun, describePlan, fmtDuration, describeMatches, wantsUpscale, upscalable, offGrid, isUploadedFile, anyUpscale, pickUpscaleSize, doneKey, thumbUrl,
+    gridRanks, estimateRunMs, upscalePauseMs, upscalePauseText, upscaleFailureStep, planRun, describePlan, fmtDuration, describeMatches, wantsUpscale, upscalable, offGrid, isUploadedFile, anyUpscale, pickUpscaleSize, doneKey, thumbUrl,
     groupDeferred, markKey, markState, sizeRank, readSizeMenu, runLockBlocks, filterItems, skipSummary, narrowsRun, spotKey, spotFor, holdSpot, advanceSpot, spotAfterSave, rewindSpots, seedSpots, describeSpots,
   };
   if (IS_NODE) { module.exports = helpers; return; }
@@ -925,7 +933,7 @@
     favoritesOnly: false,
     // quality
     quality: 'original', imageUpscale: '2K', videoQuality: 'original', videoUpscale: '1080p', upscaleLabel: 'Upscal', fallbackOriginal: false, upscaleTimeoutSec: 120,
-    upscalePauseSec: 8, maxUpscalesPerRun: 0, dailyUpscaleCap: 0, onLimit: 'stop', limitPauseHours: 24,
+    upscalePauseMinSec: 3, upscalePauseMaxSec: 5, maxUpscalesPerRun: 0, dailyUpscaleCap: 0, onLimit: 'stop', limitPauseHours: 24,
     // projects
     scope: 'current', selectedProjects: [], extraProjects: '',
     // saving
@@ -950,6 +958,8 @@
     // 0.3.17 split "Include pictures not shown in the project grid" into earlier edit versions and references
     if (saved.includeNotInGrid && saved.includeEditVersions == null) { s.includeEditVersions = true; s.includeReferences = true; }
     delete s.includeNotInGrid;
+    // 0.3.25 made the flat pause after each upscale (default 8 s) a random one, 3 to 5 s
+    delete s.upscalePauseSec;
     return s;
   }
   function saveSettings(s) { store.set('fbd.settings', s); }
@@ -1925,7 +1935,7 @@
         else if (keep.some((i) => upscalable(i, settings) && i.projectId && i.projectId.toLowerCase() !== cur)) log('Upscaled mode can only drive the grid of the project open in this tab; items from other projects are deferred.');
         const what = [settings.quality === 'upscaled' && `pictures (preferring ${settings.imageUpscale})`, settings.videoQuality === 'upscaled' && `videos (preferring ${settings.videoUpscale})`].filter(Boolean).join(' and ');
         const plain = [settings.quality !== 'upscaled' && settings.images && 'Pictures', settings.videoQuality !== 'upscaled' && settings.videos && 'Videos'].filter(Boolean).join(' and ');
-        log(`Upscaled mode: Flow will upscale ${what}, else the best size your plan allows, one at a time (pause ${settings.upscalePauseSec}s between).${plain ? ` ${plain} are saved at original quality.` : ''}`);
+        log(`Upscaled mode: Flow will upscale ${what}, else the best size your plan allows, one at a time (pause ${upscalePauseText(settings)} between, at random).${plain ? ` ${plain} are saved at original quality.` : ''}`);
         const limitAt = store.get('fbd.upscaleLimitAt', 0);
         if (limitAt && Date.now() - limitAt < limitPauseMs) {
           if (opts.auto) {
@@ -2012,9 +2022,11 @@
               if (r.upscaled && !r.native) {
                 upscalesDone++; recordUpscale(); upFailStreak = 0;
                 if (probing) { probing = false; store.set('fbd.upscaleLimitAt', 0); log('✔ That upscale worked, so the recorded limit is over. Carrying on.'); }
-                const pauseMs = Math.max(0, settings.upscalePauseSec || 0) * 1000;
-                if (pauseMs && i < keep.length - 1) activity('Waiting before the next one so Flow is not rushed…', { untilMs: pauseMs });
-                await pacedSleep(pauseMs);
+                if (i < keep.length - 1) { // none after the last one
+                  const pauseMs = upscalePauseMs(settings);
+                  if (pauseMs) activity('Waiting before the next one so Flow is not rushed…', { untilMs: pauseMs });
+                  await pacedSleep(pauseMs);
+                }
               }
             } catch (e) {
               if (stopFlag) { log('Stopped.'); break; }
@@ -2511,7 +2523,7 @@
               <div class="row">
                 <label>Picture size <input type="text" id="imageUpscale" list="fbd-res" size="5"><datalist id="fbd-res"><option value="2K"><option value="4K"><option value="1K"></datalist></label>
                 <label>Video size <input type="text" id="videoUpscale" list="fbd-vres" size="5"><datalist id="fbd-vres"><option value="1080p"><option value="4K"></datalist></label>
-                <label>Pause between <input type="number" id="upscalePause" min="0" step="1"> s</label>
+                <label title="After each upscale the run waits a random time between these two numbers. Set both the same for a fixed pause.">Pause between <input type="number" id="upscalePause" min="0" step="1"> and <input type="number" id="upscalePauseMax" min="0" step="1"> s</label>
               </div>
               <div class="row">
                 <label>Max per run <input type="number" id="maxUpscales" min="0" step="1" title="0 = no cap"></label>
@@ -2683,13 +2695,13 @@
       sinceLocal: 'since', untilLocal: 'until', images: 'images', videos: 'videos', includeUndated: 'undated', skipDone: 'skipDone', fromLastSaved: 'fromLastSaved',
       keywordInclude: 'kwInc', keywordExclude: 'kwExc', modelFilter: 'modelFilter', excludeUploads: 'excludeUploads', includeEditVersions: 'includeEditVersions', includeReferences: 'includeReferences', includeTrash: 'includeTrash', favoritesOnly: 'favoritesOnly',
       imageUpscale: 'imageUpscale', videoUpscale: 'videoUpscale', upscaleLabel: 'upscaleLabel', upscaleTimeoutSec: 'upscaleTimeout', fallbackOriginal: 'fallbackOriginal',
-      upscalePauseSec: 'upscalePause', maxUpscalesPerRun: 'maxUpscales', dailyUpscaleCap: 'dailyCap', onLimit: 'onLimit', limitPauseHours: 'limitPause',
+      upscalePauseMinSec: 'upscalePause', upscalePauseMaxSec: 'upscalePauseMax', maxUpscalesPerRun: 'maxUpscales', dailyUpscaleCap: 'dailyCap', onLimit: 'onLimit', limitPauseHours: 'limitPause',
       extraProjects: 'extra', downloadMode: 'mode', subfolder: 'subfolder', folderBySize: 'folderBySize', folderByProject: 'folderByProject', folderByMonth: 'folderByMonth', namePattern: 'namePattern',
       sidecar: 'sidecar', manifestPerRun: 'manifestPerRun', allowPosterFallback: 'poster', delayMs: 'delay',
       autoMinutes: 'auto', runOnLoadHours: 'runOnLoad', autoProjectId: 'autoProject', notify: 'notify', showFab: 'showFab', learnMode: 'learnMode',
       rpcListing: 'rpcListing', rpcListingAlt: 'rpcListingAlt', rpcMedia: 'rpcMedia', rpcCredits: 'rpcCredits', rpcUpscaleIds: 'rpcUpscale', downloadLabel: 'downloadLabel', optionsLabel: 'optionsLabel',
     };
-    const NUMERIC = { upscaleTimeoutSec: [10, 120], upscalePauseSec: [0, 8], maxUpscalesPerRun: [0, 0], dailyUpscaleCap: [0, 0], limitPauseHours: [1, 24], delayMs: [0, 400], autoMinutes: [0, 0], runOnLoadHours: [0, 0] };
+    const NUMERIC = { upscaleTimeoutSec: [10, 120], upscalePauseMinSec: [0, 3], upscalePauseMaxSec: [0, 5], maxUpscalesPerRun: [0, 0], dailyUpscaleCap: [0, 0], limitPauseHours: [1, 24], delayMs: [0, 400], autoMinutes: [0, 0], runOnLoadHours: [0, 0] };
 
     function readForm() {
       for (const [key, id] of Object.entries(FIELDS)) {
@@ -2699,6 +2711,7 @@
         else settings[key] = el.value;
       }
       settings.scope = $('scopeSelected').checked ? 'selected' : 'current';
+      if (settings.upscalePauseMaxSec < settings.upscalePauseMinSec) settings.upscalePauseMaxSec = settings.upscalePauseMinSec;
       settings.selectedProjects = Array.from(root.querySelectorAll('.projects input:checked')).map((i) => i.value);
       settings.quality = $('qUpscaled').checked ? 'upscaled' : 'original';
       settings.videoQuality = $('vqUpscaled').checked ? 'upscaled' : 'original';
@@ -2774,7 +2787,7 @@
       $('vqUpLabel').textContent = `Upscaled ${settings.videoUpscale || '1080p'}`;
       $('qPicRow').hidden = !settings.images;
       $('qVidRow').hidden = !settings.videos;
-      const secs = (key, dflt) => Math.round((store.get(key, 0) || dflt) / 1000 + (settings.upscalePauseSec || 0));
+      const secs = (key, dflt) => Math.round((store.get(key, 0) || dflt) / 1000 + upscalePauseRange(settings).reduce((a, b) => a + b) / 2);
       const upPics = settings.images && settings.quality === 'upscaled', upVids = settings.videos && settings.videoQuality === 'upscaled';
       const each = [upPics && `about ${secs(AVG_UP_KEY, 12000)} s per picture`, upVids && `about ${secs(AVG_UP_VIDEO_KEY, 45000)} s per video`].filter(Boolean).join(', ');
       $('qualityHint').textContent = upPics || upVids
@@ -2791,7 +2804,7 @@
       if (settings.includeReferences) f.push('reference images');
       if (settings.includeTrash) f.push('Trash included');
       $('sumFilters').textContent = f.join(' · ') || 'none';
-      $('sumUpscale').textContent = `${settings.imageUpscale || '2K'} pictures, ${settings.videoUpscale || '1080p'} videos, ${settings.upscalePauseSec || 0} s apart` +
+      $('sumUpscale').textContent = `${settings.imageUpscale || '2K'} pictures, ${settings.videoUpscale || '1080p'} videos, ${upscalePauseText(settings)} apart` +
         (settings.maxUpscalesPerRun > 0 ? `, ${settings.maxUpscalesPerRun} per run` : '') + (settings.dailyUpscaleCap > 0 ? `, ${settings.dailyUpscaleCap} per day`
           : (() => { const fl = knownFlowLimit(settings); return fl ? `, Flow's limit ≈${fl.count} a day` : ''; })());
       $('sumProjects').textContent = settings.scope === 'selected' ? `${(settings.selectedProjects || []).length} selected` : 'this project only';

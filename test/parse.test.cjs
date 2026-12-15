@@ -469,9 +469,9 @@ test('extractItems keeps the grid timestamp from asset entries', () => {
 });
 
 test('run estimate, duration text and match description', () => {
-  const st = { quality: 'upscaled', imageUpscale: '2K', upscalePauseSec: 8, delayMs: 1000 };
+  const st = { quality: 'upscaled', imageUpscale: '2K', upscalePauseMinSec: 6, upscalePauseMaxSec: 10, delayMs: 1000 };
   const items = [{ kind: 'image' }, { kind: 'image' }, { kind: 'video' }];
-  assert.equal(H.estimateRunMs(items, st, 10000), 2 * (10000 + 3000 + 8000 + 1000) + 2500);
+  assert.equal(H.estimateRunMs(items, st, 10000), 2 * (10000 + 3000 + 8000 + 1000) + 2500); // the pause counts at its middle, 8 s
   assert.equal(H.fmtDuration(20000), 'under a minute');
   assert.equal(H.fmtDuration(47 * 60000), '47 min');
   assert.equal(H.fmtDuration(125 * 60000), '2 h 5 min');
@@ -480,8 +480,20 @@ test('run estimate, duration text and match description', () => {
   assert.equal(H.describeMatches([], st), 'Nothing matches');
 });
 
+test('the pause after each upscale is random between Pause between\'s two numbers', () => {
+  const st = { upscalePauseMinSec: 3, upscalePauseMaxSec: 5 };
+  assert.equal(H.upscalePauseMs(st, () => 0), 3000);
+  assert.equal(H.upscalePauseMs(st, () => 0.5), 4000);
+  assert.equal(H.upscalePauseMs(st, () => 0.9999), 5000);
+  for (let k = 0; k < 200; k++) { const ms = H.upscalePauseMs(st); assert.ok(ms >= 3000 && ms <= 5000, String(ms)); }
+  assert.equal(H.upscalePauseText(st), '3–5 s');
+  assert.equal(H.upscalePauseText({ upscalePauseMinSec: 4, upscalePauseMaxSec: 4 }), '4 s');
+  assert.equal(H.upscalePauseMs({ upscalePauseMinSec: 6, upscalePauseMaxSec: 2 }, () => 0.7), 6000); // a max below the min means the min
+  assert.equal(H.upscalePauseMs({}, () => 0.5), 0);
+});
+
 test('run plan counts against the upscale limits', () => {
-  const st = { quality: 'upscaled', imageUpscale: '2K', upscalePauseSec: 0, delayMs: 0, onLimit: 'stop' };
+  const st = { quality: 'upscaled', imageUpscale: '2K', upscalePauseMinSec: 0, upscalePauseMaxSec: 0, delayMs: 0, onLimit: 'stop' };
   const per = 12000 + 3000; // default 12 s upscale + 3 s overhead
   const pics = Array.from({ length: 10 }, () => ({ kind: 'image' }));
   const now = Date.UTC(2026, 9, 28, 12);
@@ -514,7 +526,7 @@ test('run plan counts against the upscale limits', () => {
 });
 
 test('pictures and videos each have their own quality', () => {
-  const both = { quality: 'upscaled', videoQuality: 'upscaled', imageUpscale: '2K', videoUpscale: '1080p', upscalePauseSec: 0, delayMs: 0 };
+  const both = { quality: 'upscaled', videoQuality: 'upscaled', imageUpscale: '2K', videoUpscale: '1080p', upscalePauseMinSec: 0, upscalePauseMaxSec: 0, delayMs: 0 };
   const vidsOnly = Object.assign({}, both, { quality: 'original' });
   assert.equal(H.wantsUpscale('image', both), true);
   assert.equal(H.wantsUpscale('video', both), true);
@@ -742,7 +754,7 @@ test('run lock: another tab running blocks a start; its own lock, none, or a sta
 });
 
 test('estimates: pictures that look made at 2K (about 3 MB) are not counted as upscales', () => {
-  const st = { quality: 'upscaled', imageUpscale: '2K', images: true, upscalePauseSec: 8, delayMs: 400 };
+  const st = { quality: 'upscaled', imageUpscale: '2K', images: true, upscalePauseMinSec: 3, upscalePauseMaxSec: 5, delayMs: 400 };
   const now = Date.UTC(2026, 11, 13, 20);
   const small = Array.from({ length: 4 }, (_, i) => ({ kind: 'image', mediaId: 's' + i, sizeBytes: 950000 }));
   const big = Array.from({ length: 6 }, (_, i) => ({ kind: 'image', mediaId: 'b' + i, sizeBytes: 3100000 }));
