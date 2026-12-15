@@ -753,4 +753,51 @@ test('estimates: pictures that look made at 2K (about 3 MB) are not counted as u
   assert.equal(H.planRun(big, { ...st, imageUpscale: '4K' }, { now, perDay: 0, log: [] }).wanted, 6);
 });
 
+// 0.3.24: live 2026-12-14, entry d[3] is true on exactly the pictures hearted in Flow (39 of 63, each
+// one a grid tile whose heart reads "Remove favorite") and null on the rest.
+test('readAssetEntry and extractItems read the favorite heart from entry d[3]', () => {
+  const SEC = 1787767332;
+  const entry = (media, title, fav = null, trash = null) => [U(900 + parseInt(media, 10) % 100), null, null, [title, [SEC, 0], trash, fav, media, null, [SEC + 20, 0]], U(7)];
+  assert.equal(H.readAssetEntry(entry(U(1), 'hearted', true)).favorite, true);
+  assert.equal(H.readAssetEntry(entry(U(2), 'plain')).favorite, false);
+  assert.equal(H.readAssetEntry(entry(U(3), 'binned', null, true)).favorite, false, 'the Trash flag is d[2], not d[3]');
+  const rec = (media, inputs = []) => [media, U(7), U(800 + parseInt(media, 10) % 100), null, null,
+    [[SEC, 0], null, null, null, null, 'https://lh3.googleusercontent.com/asb/T', [null, null, 'a prompt', [inputs.map(([t, id]) => [null, t, id])], 1], null, null, 1, 'https://lh3.googleusercontent.com/asb/T', null, null, 974606]];
+  const payload = [null, [entry(U(1), 'hearted', true), entry(U(2), 'plain'), entry(U(3), 'hearted, then binned', true, true)],
+    [rec(U(1), [[2, U(11)]]), rec(U(2)), rec(U(3)), rec(U(11))]];
+  const { items, stats } = H.extractItems(payload);
+  const by = (n) => items.find((i) => i.mediaId === U(n));
+  assert.equal(by(1).favorite, true);
+  assert.equal(by(2).favorite, false);
+  assert.equal(by(11).favorite, false, 'an earlier version stacked under a hearted tile has no entry, so no heart');
+  assert.equal(stats.favorites, 2);
+  assert.ok(items.every((i) => typeof i.favorite === 'boolean'));
+
+  const base = { images: true, videos: true, includeUndated: true, skipDone: false, quality: 'original', videoQuality: 'original' };
+  const kept = (extra) => H.filterItems(items, Object.assign({}, base, extra)).keep.map((i) => i.mediaId).sort();
+  assert.deepEqual(kept({}), [U(1), U(2)]);
+  assert.deepEqual(kept({ favoritesOnly: true }), [U(1)]);
+  assert.deepEqual(kept({ favoritesOnly: true, includeTrash: true }), [U(1), U(3)].sort(), 'a hearted picture in the Trash comes only with the Trash box');
+  assert.deepEqual(kept({ favoritesOnly: true, includeEditVersions: true }), [U(1)]);
+  const f = H.filterItems(items, Object.assign({}, base, { favoritesOnly: true }));
+  assert.equal(f.skippedNotFavorite, 1);
+  assert.match(H.skipSummary(f), /1 not favorites/);
+  assert.deepEqual(H.folderItems(items, Object.assign({}, base, { favoritesOnly: true })).map((i) => i.mediaId).sort(), [U(1), U(2)], 'the folder bar counts the whole project');
+});
+
+test('Favorites only ignores Last saved, and its saves never seed a spot', () => {
+  const P = U(7), pic = (n, createdMs, favorite) => ({ mediaId: U(n), projectId: P, kind: 'image', inGrid: true, title: 'a prompt', createdMs, favorite: !!favorite, urls: { content: [], poster: [], other: [] } });
+  const items = [pic(1, 100, true), pic(2, 200), pic(3, 300, true), pic(4, 400)];
+  const base = { images: true, videos: false, quality: 'original', imageUpscale: '2K', skipDone: true, fromLastSaved: true, keywordInclude: '', keywordExclude: '', modelFilter: '' };
+  const spots = { [P]: { image: { createdMs: 350 } } };
+  assert.deepEqual(H.filterItems(items, base, { spots, done: {} }).keep.map((i) => i.mediaId), [U(4)]);
+  assert.deepEqual(H.filterItems(items, { ...base, favoritesOnly: true }, { spots, done: {} }).keep.map((i) => i.mediaId), [U(1), U(3)], 'a picture hearted after newer ones were saved is still found');
+  assert.deepEqual(H.filterItems(items, { ...base, favoritesOnly: true }, { spots, done: { [U(1)]: { name: 'x' } } }).keep.map((i) => i.mediaId), [U(3)], 'the history still skips what is saved');
+
+  const manifest = [{ mediaId: U(3), savedAt: '2026-12-14T00:00:00Z', quality: 'original', status: 'saved', favoritesOnly: true }];
+  const fresh = {};
+  assert.equal(H.seedSpots(fresh, items, manifest, { [U(3)]: { name: 'x' } }), false, 'picture 2 is still unsaved before it');
+  assert.deepEqual(fresh, {});
+});
+
 console.log(`\n${passed} test(s) passed${process.exitCode ? ', with failures' : ''}.`);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Flow Bulk Downloader
 // @namespace    https://github.com/hunterg2/FlowDownloader
-// @version      0.3.23
+// @version      0.3.24
 // @description  Bulk-download every image/video in your Google Flow projects created since a chosen date, at original or upscaled quality, with manifests, folders, filters and rate-limit handling. Runs entirely inside your signed-in flow.google.com tab.
 // @author       hunterg2
 // @homepageURL  https://github.com/hunterg2/FlowDownloader
@@ -67,7 +67,7 @@
 
   const IS_NODE = typeof module !== 'undefined' && module.exports && typeof window === 'undefined';
   const PAGE = typeof unsafeWindow !== 'undefined' ? unsafeWindow : (typeof window !== 'undefined' ? window : {});
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.23';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.24';
 
   // ---------------------------------------------------------------------------
   // Pure helpers (also exported for unit tests)
@@ -231,7 +231,7 @@
     return parts.join(' ');
   }
 
-  /** Shape A ("asset entry"): [assetId, folderId, null, [title, [sec,nanos], inTrash, null, mediaId, operationId, done], projectId] */
+  /** Shape A ("asset entry"): [assetId, folderId, null, [title, [sec,nanos], inTrash, favorite, mediaId, operationId, done], projectId] */
   function readAssetEntry(n) {
     if (!Array.isArray(n) || n.length < 4 || !isUuid(n[0])) return null;
     const d = n[3];
@@ -250,6 +250,9 @@
       // project's Trash (405 of 405 on a 7,510-entry project, none outside it); the record gives the kind.
       kind: null,
       trashed: d[2] === true,
+      // d[3] is true on the pictures hearted in Flow (live 2026-12-14: 39 of 63, each one a tile whose heart
+      // reads "Remove favorite"), null on the rest. Only grid entries carry it.
+      favorite: d[3] === true,
       done: d[6],
       gridMs: tsPairMs(d[6]), // the project grid is sorted newest first by this
       urls: splitUrls(collectUrls(n)),
@@ -380,7 +383,9 @@
       stats.hidden[h] = (stats.hidden[h] || 0) + 1;
     }
     stats.trashed = items.filter((i) => i.trashed).length;
+    stats.favorites = items.filter((i) => i.favorite).length;
     for (const it of items) {
+      it.favorite = !!it.favorite;
       if (!it.kind) it.kind = kindFromUrls(it.urls.content) || 'unknown';
       if (!it.title) it.title = '';
       if (!it.prompt) it.prompt = '';
@@ -682,9 +687,9 @@
     const saved = done[doneKey(it.mediaId, wantUp, wantUp && pickUpscaleSize(it.kind || 'unknown', settings))];
     return saved || (wantUp && orig && (orig.noUpscale || isUploadedFile(it)) ? orig : null);
   }
-  /** Everything the folder bar counts: dates, keywords and ticks narrow a run, not the folder, and the Trash stays out. */
+  /** Everything the folder bar counts: dates, keywords, favorites and ticks narrow a run, not the folder, and the Trash stays out. */
   function folderItems(items, settings) {
-    const whole = Object.assign({}, settings, { includeTrash: false, keywordInclude: '', keywordExclude: '', modelFilter: '' });
+    const whole = Object.assign({}, settings, { includeTrash: false, keywordInclude: '', keywordExclude: '', modelFilter: '', favoritesOnly: false });
     return filterItems(items, whole, { ignoreDone: true, ignoreDates: true }).keep;
   }
   function countSaved(items, settings, done) { return items.reduce((n, it) => n + (savedEntry(it, settings, done) ? 1 : 0), 0); }
@@ -798,7 +803,8 @@
 
   // "Last saved" spots: per project, the newest picture a run really saved with nothing left unsaved
   // before it, kept per kind and quality ({ [projectId]: { 'image': …, 'image|up': …, 'video|up': … } }).
-  // Hand marks never move a spot, and neither do items outside the grid, which have no place in the order.
+  // Hand marks never move a spot, and neither do items outside the grid, which have no place in the order,
+  // nor a Favorites only run, which saves the hearted ones and leaves the rest unsaved in between.
   /** Which spot an item belongs to at the quality a run would save it at. */
   function spotKey(it, settings) { return (it.kind || 'image') + markKey(it, settings).slice(it.mediaId.length); }
   function spotFor(spots, it, settings) {
@@ -829,12 +835,13 @@
     }
   }
   /** Fills in spots a project doesn't have yet from the newest real save at each quality in the manifest.
-   *  Uploads don't count (2K runs save those at original), nor do entries no longer in the history. */
+   *  Uploads don't count (2K runs save those at original), nor do entries no longer in the history, nor
+   *  saves from a Favorites only run (its rows say favoritesOnly). */
   function seedSpots(spots, items, manifest, done) {
     const byId = new Map(items.map((i) => [i.mediaId, i])), best = new Map();
     for (const r of manifest) {
       const it = byId.get(r.mediaId);
-      if (!it || !it.projectId || offGrid(it) || isUploadedFile(it) || it.createdMs == null || !/^saved/.test(r.status || '')) continue;
+      if (!it || !it.projectId || offGrid(it) || isUploadedFile(it) || it.createdMs == null || r.favoritesOnly || !/^saved/.test(r.status || '')) continue;
       const up = /upscaled/i.test(r.quality || ''), key = doneKey(it.mediaId, up, up && String(r.quality).split(' ')[0]), e = done[key];
       if (!e || e.manual) continue;
       const pid = it.projectId.toLowerCase(), k = it.kind + key.slice(it.mediaId.length);
@@ -881,7 +888,7 @@
     formatSidecarText, formatSidecarJson, withoutPrompts, withPrompts, tampermonkeyIssue, looseSaveNote,
     savedEntry, folderItems, countSaved, folderQualityLabel, barPct, runBarInfo, finalRunBar, folderBarInfo,
     gridRanks, estimateRunMs, upscaleFailureStep, planRun, describePlan, fmtDuration, describeMatches, wantsUpscale, upscalable, offGrid, isUploadedFile, anyUpscale, pickUpscaleSize, doneKey, thumbUrl,
-    groupDeferred, markKey, markState, sizeRank, readSizeMenu, runLockBlocks, filterItems, spotKey, spotFor, holdSpot, advanceSpot, rewindSpots, seedSpots, describeSpots,
+    groupDeferred, markKey, markState, sizeRank, readSizeMenu, runLockBlocks, filterItems, skipSummary, spotKey, spotFor, holdSpot, advanceSpot, rewindSpots, seedSpots, describeSpots,
   };
   if (IS_NODE) { module.exports = helpers; return; }
 
@@ -898,6 +905,7 @@
     // what
     sinceLocal: '', untilLocal: '', images: true, videos: false, includeUndated: false, skipDone: true, fromLastSaved: true,
     keywordInclude: '', keywordExclude: '', modelFilter: '', excludeUploads: false, includeEditVersions: false, includeReferences: false, includeTrash: false,
+    favoritesOnly: false,
     // quality
     quality: 'original', imageUpscale: '2K', videoQuality: 'original', videoUpscale: '1080p', upscaleLabel: 'Upscal', fallbackOriginal: false, upscaleTimeoutSec: 120,
     upscalePauseSec: 8, maxUpscalesPerRun: 0, dailyUpscaleCap: 0, onLimit: 'stop', limitPauseHours: 24,
@@ -1712,10 +1720,11 @@
     const since = opts.ignoreDates ? null : localInputToMs(settings.sinceLocal);
     const until = opts.ignoreDates ? null : localInputToMs(settings.untilLocal);
     const done = opts.done || (settings.skipDone && !opts.ignoreDone ? loadDone() : null);
-    const spots = opts.spots || (settings.fromLastSaved && !opts.ignoreDone ? loadSpots() : null);
+    // Favorites only ignores Last saved: a heart can come long after newer pictures were saved, and the history skips what's saved.
+    const spots = settings.favoritesOnly ? null : opts.spots || (settings.fromLastSaved && !opts.ignoreDone ? loadSpots() : null);
     const inc = compileTerms(settings.keywordInclude), exc = compileTerms(settings.keywordExclude);
     const modelRe = settings.modelFilter ? new RegExp(escapeRe(settings.modelFilter), 'i') : null;
-    const out = { keep: [], skippedDone: 0, skippedMarked: 0, skippedBehind: 0, skippedType: 0, skippedDate: 0, skippedUndated: 0, skippedKeyword: 0, skippedModel: 0, skippedUpload: 0, skippedEdits: 0, skippedRefs: 0, skippedTrash: 0, skippedCopies: 0 };
+    const out = { keep: [], skippedDone: 0, skippedMarked: 0, skippedBehind: 0, skippedType: 0, skippedDate: 0, skippedUndated: 0, skippedKeyword: 0, skippedModel: 0, skippedUpload: 0, skippedEdits: 0, skippedRefs: 0, skippedTrash: 0, skippedCopies: 0, skippedNotFavorite: 0 };
     for (const it of items) {
       const kind = it.kind || 'unknown';
       const wantKind = (kind === 'image' && settings.images) || (kind === 'video' && settings.videos) || (kind === 'unknown' && (settings.images || settings.videos));
@@ -1724,6 +1733,7 @@
       if (it.trashed || it.hidden === 'other') { if (!settings.includeTrash) { out.skippedTrash++; continue; } }
       else if (it.hidden === 'edit' && !settings.includeEditVersions) { out.skippedEdits++; continue; }
       else if (it.hidden === 'reference' && !settings.includeReferences) { out.skippedRefs++; continue; }
+      if (settings.favoritesOnly && !it.favorite) { out.skippedNotFavorite++; continue; }
       if (settings.excludeUploads && !it.hasRecord) { out.skippedUpload++; continue; }
       if (!matchesKeywords([it.title, it.prompt], inc, exc)) { out.skippedKeyword++; continue; }
       if (modelRe && !modelRe.test(it.model || '')) { out.skippedModel++; continue; }
@@ -1757,6 +1767,7 @@
     if (f.skippedRefs) parts.push(`${f.skippedRefs} reference images`);
     if (f.skippedTrash) parts.push(`${f.skippedTrash} in the Trash`);
     if (f.skippedCopies) parts.push(`${f.skippedCopies} upscaled copies Flow keeps`);
+    if (f.skippedNotFavorite) parts.push(`${f.skippedNotFavorite} not favorites`);
     return parts.join(', ');
   }
 
@@ -1771,7 +1782,7 @@
       const r = await listProjectMedia(pid, settings, log);
       const dates = r.items.map((i) => i.createdMs).filter((x) => x != null);
       const range = dates.length ? `${fmtHuman(Math.min(...dates))} → ${fmtHuman(Math.max(...dates))}` : 'no dates found';
-      log(`  ${r.items.length} items via ${r.source || 'n/a'} (${r.items.filter((i) => i.kind === 'image').length} images, ${r.items.filter((i) => i.kind === 'video').length} videos${r.stats && r.stats.trashed ? `, ${r.stats.trashed} in the Trash` : ''}${r.stats && r.stats.notInGrid ? `, ${r.stats.notInGrid} not in the grid` : ''}); dates ${range}`);
+      log(`  ${r.items.length} items via ${r.source || 'n/a'} (${r.items.filter((i) => i.kind === 'image').length} images, ${r.items.filter((i) => i.kind === 'video').length} videos${r.stats && r.stats.favorites ? `, ${r.stats.favorites} favorites` : ''}${r.stats && r.stats.trashed ? `, ${r.stats.trashed} in the Trash` : ''}${r.stats && r.stats.notInGrid ? `, ${r.stats.notInGrid} not in the grid` : ''}); dates ${range}`);
       perProject.push({ projectId: pid, count: r.items.length, source: r.source, stats: r.stats, rawSample: r.raw });
       all.push(...r.items);
       await sleep(settings.delayMs);
@@ -2005,13 +2016,15 @@
           ok++; failStreak = 0;
           recordDone(done, doneKey(it.mediaId, !!r.upscaled, r.size), { name: r.path || r.name, at: Date.now(), project: it.projectId, bytes: r.bytes, upscaled: !!r.upscaled, quality: r.qualityLabel || (r.upscaled ? 'upscaled' : 'original'), upscaleFailed, noUpscale });
           // Only a save at the quality this run was after moves the spot; an original saved instead of a 2K holds it.
+          // A Favorites only run never moves it: the pictures it leaves out stay unsaved before its saves.
           if (!noUpscale && doneKey(it.mediaId, !!r.upscaled, r.size) !== markKey(it, settings)) holdSpot(held, it, settings);
-          else if (!opts.limit && advanceSpot(spots, it, settings, held, Date.now())) saveSpots(spots);
+          else if (!opts.limit && !settings.favoritesOnly && advanceSpot(spots, it, settings, held, Date.now())) saveSpots(spots);
           rows.push({
             savedAt: new Date().toISOString(), mediaId: it.mediaId, projectId: it.projectId || '', projectTitle: projectTitleFor(it.projectId), title: it.title || '', prompt: it.prompt || '',
             created: it.createdMs != null ? new Date(it.createdMs).toISOString() : '', kind: it.kind, model: it.model || '', quality: r.qualityLabel,
             file: r.path || r.name, bytes: r.bytes || '', flowSizeBytes: it.sizeBytes || '',
             status: (r.flowNamed ? 'saved by Flow' : (upscaleFailed ? 'original (upscale failed)' : 'saved')) + (r.fellBack ? ` without folders (Tampermonkey: ${r.fellBack.code || r.fellBack.message})` : ''),
+            ...(settings.favoritesOnly ? { favoritesOnly: true } : {}), // so seedSpots never takes a spot from it
           });
           log(`✔ ${r.path || r.name}${r.flowNamed ? '' : ` (${(r.bytes / 1024).toFixed(0)} KB${r.viaPoster ? ', preview quality' : ''}${r.native ? `, ${r.size} original` : r.upscaled ? ', upscaled' : ''}${r.fellBack ? ', no folders' : ''})`}`);
           if (looseStop) {
@@ -2150,7 +2163,7 @@
       out.lastScan = {
         at: new Date(lastScan.at).toISOString(),
         perProject: lastScan.perProject.map((p) => ({ projectId: p.projectId, count: p.count, source: p.source, stats: p.stats, rawSample: redactSample(p.rawSample) })),
-        itemsSample: lastScan.items.slice(0, 25).map((i) => ({ mediaId: i.mediaId, kind: i.kind, title: i.title, createdMs: i.createdMs, createdSource: i.createdSource, sizeBytes: i.sizeBytes, status: i.status, model: i.model, hasRecord: i.hasRecord, inGrid: i.inGrid, urlKinds: { content: i.urls.content.map((u) => u.split('?')[0].replace(/\/[^/]+$/, '/<id>')), poster: i.urls.poster.length } })),
+        itemsSample: lastScan.items.slice(0, 25).map((i) => ({ mediaId: i.mediaId, kind: i.kind, title: i.title, createdMs: i.createdMs, createdSource: i.createdSource, sizeBytes: i.sizeBytes, status: i.status, model: i.model, hasRecord: i.hasRecord, inGrid: i.inGrid, favorite: i.favorite, urlKinds: { content: i.urls.content.map((u) => u.split('?')[0].replace(/\/[^/]+$/, '/<id>')), poster: i.urls.poster.length } })),
       };
     }
     return out;
@@ -2375,7 +2388,7 @@
             </div>
             <div class="field">
               <span class="lbl"></span>
-              <label title="Each project picks up after the last picture really saved at the chosen quality. A From later than that still applies. Projects with no last saved picture yet go by From."><input type="checkbox" id="fromLastSaved"> Start from last saved</label>
+              <label title="Each project picks up after the last picture really saved at the chosen quality. A From later than that still applies. Projects with no last saved picture yet go by From. Ignored with Favorites only (Options → Filters)."><input type="checkbox" id="fromLastSaved"> Start from last saved</label>
             </div>
             <div class="hint" id="spotLine" style="white-space:pre-line" hidden></div>
             <div class="field">
@@ -2422,6 +2435,7 @@
             <details open>
               <summary>Filters <span class="sum" id="sumFilters"></span></summary>
               <div class="row grid">
+                <label title="Only the pictures and videos with a filled heart in Flow's grid. Start from last saved doesn't apply, so a picture you heart later is still found; Skip already saved still skips what's saved."><input type="checkbox" id="favoritesOnly"> Favorites only: just what you've hearted in Flow</label>
                 <label><input type="checkbox" id="undated"> Include items with no date</label>
               </div>
               <div class="row">
@@ -2614,7 +2628,7 @@
 
     const FIELDS = {
       sinceLocal: 'since', untilLocal: 'until', images: 'images', videos: 'videos', includeUndated: 'undated', skipDone: 'skipDone', fromLastSaved: 'fromLastSaved',
-      keywordInclude: 'kwInc', keywordExclude: 'kwExc', modelFilter: 'modelFilter', excludeUploads: 'excludeUploads', includeEditVersions: 'includeEditVersions', includeReferences: 'includeReferences', includeTrash: 'includeTrash',
+      keywordInclude: 'kwInc', keywordExclude: 'kwExc', modelFilter: 'modelFilter', excludeUploads: 'excludeUploads', includeEditVersions: 'includeEditVersions', includeReferences: 'includeReferences', includeTrash: 'includeTrash', favoritesOnly: 'favoritesOnly',
       imageUpscale: 'imageUpscale', videoUpscale: 'videoUpscale', upscaleLabel: 'upscaleLabel', upscaleTimeoutSec: 'upscaleTimeout', fallbackOriginal: 'fallbackOriginal',
       upscalePauseSec: 'upscalePause', maxUpscalesPerRun: 'maxUpscales', dailyUpscaleCap: 'dailyCap', onLimit: 'onLimit', limitPauseHours: 'limitPause',
       extraProjects: 'extra', downloadMode: 'mode', subfolder: 'subfolder', folderBySize: 'folderBySize', folderByProject: 'folderByProject', folderByMonth: 'folderByMonth', namePattern: 'namePattern',
@@ -2714,6 +2728,7 @@
         ? `Flow upscales each ${upPics && upVids ? 'picture and video' : upPics ? 'picture' : 'video'} one at a time (${each}). Keep this project open and the tab visible; the run pauses while the tab is hidden.`
         : 'Saves the files Flow already stores, straight away.';
       const f = [];
+      if (settings.favoritesOnly) f.push('favorites only');
       if (settings.includeUndated) f.push('undated included');
       if (settings.keywordInclude) f.push(`prompt has "${settings.keywordInclude}"`);
       if (settings.keywordExclude) f.push(`not "${settings.keywordExclude}"`);
@@ -3108,7 +3123,7 @@
         let est = '';
         if (f.keep.length) { const { lim, plan } = planFor(f.keep, settings); const t = describePlan(plan, settings, lim); est = '\n' + t; log(t); }
         setBars(null, null);
-        finish(`Scan done, nothing downloaded:\n${describeMatches(f.keep, settings)}.${est}\n${skipSummaryShort(f).replace(/^s/, 'S')}.${f.keep.length ? '\n↓ The matching items are listed below.' : ''}${f.skippedBehind && settings.skipDone ? '\nUntick Start from last saved to get the older ones.' : ''}${f.skippedMarked && !f.keep.length ? '\nHand marks hold pictures back: Tools → Undo marks in range takes them away.' : ''}`);
+        finish(`Scan done, nothing downloaded:\n${describeMatches(f.keep, settings)}.${est}\n${skipSummaryShort(f).replace(/^s/, 'S')}.${f.keep.length ? '\n↓ The matching items are listed below.' : ''}${f.skippedBehind && settings.skipDone ? '\nUntick Start from last saved to get the older ones.' : ''}${f.skippedMarked && !f.keep.length ? '\nHand marks hold pictures back: Tools → Undo marks in range takes them away.' : ''}${settings.favoritesOnly && s.items.length && !s.items.some((i) => i.favorite) ? '\nNothing here is hearted in Flow yet. Heart the ones you want in the grid, or untick Favorites only (Options → Filters).' : ''}`);
         excluded.clear(); lastPick = -1;
         renderItems(f.keep, true);
         $('itemsBox').open = f.keep.length > 0;

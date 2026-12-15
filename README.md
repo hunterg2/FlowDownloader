@@ -253,7 +253,8 @@ The newest picture a run really saved in this project, with nothing left unsaved
 2K and 4K each have their own, and so do videos. **Start from last saved** makes Scan and Download
 begin there. A later **From** still applies. A picture that failed or was deferred holds the date
 back, so the next run tries it again, and hand marks never move it. To reach older pictures, untick
-the box. The Scan summary counts how many it left out.
+the box. The Scan summary counts how many it left out. With **Favorites only** ticked it doesn't apply,
+and those runs never move it.
 
 **Scan finds nothing, but I know pictures are missing.**
 Read the Scan summary. If it says "only marked by hand, no file saved", those pictures were marked
@@ -341,6 +342,8 @@ one readable file in this repo.
   picture, longer per video)
   and limited per day, so a big run can take hours and hit the limit partway. It simply picks
   up the rest next time.
+- **Pick your keepers with Flow's heart.** Heart the pictures you want as you go, then tick
+  **Favorites only** (Options → Filters) and Download: only those come down.
 - **Do originals first, upscaled later.** Save everything at original quality quickly, then run
   an upscaled pass over the pictures and videos you actually want bigger, using a narrow date range or the
   **Prompt contains** filter (Options → Filters).
@@ -424,6 +427,16 @@ Under **Options → Saving & folders**:
   items the last Scan in the tab read; Scan first to get them.
 
 ### Filters
+
+**Favorites only** (at the top of **Options → Filters**) takes just the pictures and videos you've
+hearted in Flow: the ones whose heart in the grid is filled. Heart your keepers in Flow, tick the box,
+then **Scan** and **Download**. The script reads the hearts from the same project listing it already
+uses, so the grid doesn't need scrolling and the Flow tab can stay where it is. **From** / **To** and the
+other filters still apply, and **Skip already saved** still skips what's in the history (untick it to
+save a hearted picture again). **Start from last saved** doesn't apply, so a picture you heart weeks
+later is still found, and a Favorites only run never moves **Last saved**. Only grid pictures carry a
+heart: earlier versions of an edit, and reference images outside the grid, never match. A hearted
+picture in the Trash comes only with the Trash box ticked.
 
 **Options → Filters** narrows the date range and types further: **Prompt contains** / **but not**
 (comma-separated terms, any of them matches; wrap a term in `/slashes/` for a regular

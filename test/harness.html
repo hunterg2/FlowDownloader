@@ -37,7 +37,7 @@
 <h1>Local harness for flow-bulk-downloader.user.js</h1>
 <p>Fakes Tampermonkey's GM_* APIs, Flow's <code>WIZ_global_data</code>, a batchexecute backend (listing, media, credits,
 upscale) and a project grid with Flow-like hover menus (Download → 1K Original / 2K Upscaled / 4K Upscaled).
-Upscale #2 fails with a toast and every upscale after the 3rd successful one hits a fake daily limit (add <code>&amp;lim=vague</code> to word it as a plain failure, <code>&amp;lim=grey</code> to grey out the upscale entries instead, or <code>&amp;lim=none</code> for no failures or limit; <code>&amp;plan=4k</code> unlocks 4K). <code>&amp;tm=native</code> or <code>&amp;tm=disabled</code> sets Tampermonkey's Download Mode, <code>&amp;tm=deny</code> makes its downloads fail for want of the downloads permission. Local testing only.</p>
+Upscale #2 fails with a toast and every upscale after the 3rd successful one hits a fake daily limit (add <code>&amp;lim=vague</code> to word it as a plain failure, <code>&amp;lim=grey</code> to grey out the upscale entries instead, or <code>&amp;lim=none</code> for no failures or limit; <code>&amp;plan=4k</code> unlocks 4K). <code>&amp;tm=native</code> or <code>&amp;tm=disabled</code> sets Tampermonkey's Download Mode, <code>&amp;tm=deny</code> makes its downloads fail for want of the downloads permission. Pictures 1, 4, 7 (a video) and 10 are hearted, for Favorites only. Local testing only.</p>
 <a href="/project/11111111-1111-4111-8111-111111111111">Harness Project One</a>
 <a href="/project/22222222-2222-4222-8222-222222222222">Harness Project Two</a>
 <div id="grid"></div>
@@ -117,7 +117,8 @@ Upscale #2 fails with a toast and every upscale after the 3rd successful one hit
       const created = now - i * 2 * DAY;
       const isVideo = isVideoAt(i);
       const mediaId = U(100 + i), wf = U(200 + i);
-      entries.push([U(300 + i), U(99), null, [`Prompt ${i} ${i % 3 === 0 ? 'cat' : 'landscape'} for ${pid.slice(0, 4)}`, [Math.floor(created / 1000), 0], null, null, mediaId, wf, true], pid]);
+      // pictures 1, 4, 7 (a video) and 10 are hearted: entry d[3] true, as live Flow marks favorites
+      entries.push([U(300 + i), U(99), null, [`Prompt ${i} ${i % 3 === 0 ? 'cat' : 'landscape'} for ${pid.slice(0, 4)}`, [Math.floor(created / 1000), 0], null, i % 3 === 1 ? true : null, mediaId, wf, true], pid]);
       if (isVideo) records.push([wf, pid, mediaId, null, null, details(i), null, [[null,null,null,null,null,null,null,null, 'https://flow-content.google/video/' + wf + '?Expires=1&Signature=s', null,null,null,'abra_r2v_8s']]]);
       else records.push([wf, pid, mediaId, null, null, details(i, { 5: 'https://flow-content.google/image/' + mediaId + '?Expires=1&Signature=s', 6: gen(i) }), null]);
     }

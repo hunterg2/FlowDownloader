@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.24 — 2026-12-14
+
+- **Favorites only.** A new box at the top of **Options → Filters** takes just the pictures and videos you've hearted in Flow, so downloading your picks is tick, Scan, Download instead of unticking the rest by hand. It's remembered like the other filters, and the Filters heading says "favorites only" while it's on. The hearts come from Flow's project listing (each grid entry carries one), so the grid doesn't need scrolling; checked live against every tile of a 63-picture project, 39 hearted.
+- With Favorites only, **Start from last saved** doesn't apply (a picture hearted later is still found; the history still skips what's saved), and those runs never move **Last saved**, so a later full run doesn't skip the pictures they left out.
+- The Scan line in the log counts the favorites, the skip summary counts "not favorites", and the `.json` sidecar's `item` has `favorite`. A Scan with nothing hearted says so.
+- Harness: pictures 1, 4, 7 (a video) and 10 are hearted.
+
 ## 0.3.23 — 2026-12-13
 
 - **Fix: 2K runs stopped at pictures Flow already made at 2K, and paused upscaling for 24 hours.** Newer models (Nano Banana 3) make 2K pictures, so Flow's Download menu shows **2K Original size (2K)** with only **4K** and **8K Upscaled**, both locked on most plans. The script found no 2K Upscaled entry, read the greyed-out 4K and 8K as "no upscales left", and recorded the daily limit after 97 upscales. Now it saves those pictures' original as the 2K copy (tagged `[2K Original]`, in the same folder as the 2K upscales, counted as done at 2K). That's quick and doesn't count towards Flow's daily limit. If the file it gets is smaller than 2K, the picture is deferred instead.
