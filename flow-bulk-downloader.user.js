@@ -1647,8 +1647,11 @@
           }
         }
       };
+      // Stop waits for this file: Flow finishes an upscale it has started and downloads it anyway, and with
+      // nothing catching it the file lands loose under Flow's own name, unrecorded, so the next run upscales it again.
+      let stopNoted = false;
       while (Date.now() < deadline) {
-        if (stopFlag) throw new Error('stopped by user');
+        if (stopFlag && !stopNoted) { stopNoted = true; activity(`Stopping after this picture: Flow is still making its ${upscaled ? shownSize : 'file'}…`, { untilMs: deadline - Date.now() }); }
         const st = await capture.wait(Math.min(1500, Math.max(50, deadline - Date.now())));
         checkToasts();
         if (st.anchor || st.blob || st.link) { signal = 'file'; break; }

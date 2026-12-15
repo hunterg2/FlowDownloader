@@ -292,7 +292,7 @@ run in progress; those only apply when the Flow page loads again. The script's o
 locked while a run is going; press **Stop** first if you need to change something.
 
 **What stops a run?**
-Pressing **Stop** (it finishes the current file first), reloading the Flow tab, closing it, or
+Pressing **Stop** (it finishes the current file first: during an upscale it waits for Flow's file, which can take a few seconds), reloading the Flow tab, closing it, or
 closing the browser. Nothing is lost: everything already saved is in the history, and anything
 unfinished isn't marked as saved, so the next run picks up where this one left off.
 
