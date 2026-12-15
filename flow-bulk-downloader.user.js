@@ -1308,13 +1308,40 @@
     try { if (el.focus) el.focus(); } catch (e) { /* ignore */ }
     for (const t of ['pointerup', 'mouseup', 'click']) fireMouse(el, t, Object.assign({}, init, { buttons: 0 }));
   }
-  function pressEscape() {
-    for (const target of [document.activeElement, document.body]) {
-      if (!target) continue;
-      for (const t of ['keydown', 'keyup']) target.dispatchEvent(new PAGE.KeyboardEvent(t, { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true, composed: true }));
-    }
+  function keyEscape(target) {
+    for (const t of ['keydown', 'keyup']) target.dispatchEvent(new PAGE.KeyboardEvent(t, { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true, composed: true }));
   }
+  function pressEscape() { for (const target of [document.activeElement, document.body]) if (target) keyEscape(target); }
   const isVisible = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  /** The menus that hold these menu items. */
+  function menusOf(items) { return uniq((items || []).map((m) => m.closest('[role="menu"]') || m.parentElement).filter(Boolean)); }
+  /** The click-catcher Angular Material puts behind a menu (cdk overlay); a click on it closes the menu. */
+  function menuBackdrop(menu) {
+    const pane = menu.closest('.cdk-overlay-pane');
+    for (let el = pane; el && el.parentElement; el = el.parentElement) {
+      for (let b = el.previousElementSibling; b; b = b.previousElementSibling) if (b.classList.contains('cdk-overlay-backdrop')) return b;
+      if (el.parentElement.classList.contains('cdk-overlay-container')) break;
+    }
+    return null;
+  }
+  /** Closes the menus a run opened on a tile, and checks they really closed. Live 2026-12-14: when the script
+   *  backs out of the Download submenu without picking a size (a picture Flow made at 2K), Escape closes only
+   *  the submenu and the main menu (Move to trash, Flag output) stays open; a 2K run left one per picture.
+   *  A click on the menu's backdrop closes it. Picking a size closes both by itself. So: Escape on the menus,
+   *  then the backdrop, then the tile's button again. Never clicks a menu item, and presses the button only
+   *  while it says its menu is open. Returns whether none is left open. */
+  async function closeMenus(menus, trigger) {
+    const open = () => menus.filter((m) => m.isConnected && isVisible(m));
+    if (!open().length) return true;
+    for (const m of open().reverse()) { const f = document.activeElement; keyEscape(f && m.contains(f) ? f : m); } // the submenu first
+    pressEscape();
+    if (await waitUntil(() => !open().length, 600, 60)) return true;
+    for (const b of uniq(open().map(menuBackdrop).filter(Boolean))) clickEl(b); // a menu and its submenu share one
+    if (await waitUntil(() => !open().length, 600, 60)) return true;
+    if (trigger && trigger.isConnected && trigger.getAttribute('aria-expanded') === 'true') { clickEl(trigger); if (await waitUntil(() => !open().length, 600, 60)) return true; }
+    return false;
+  }
+  let menuWarnings = 0;
   function visibleMenuItems() { return Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"]')).filter(isVisible); }
   const textOf = (el) => ((el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
   async function waitUntil(fn, ms, step) {
@@ -1531,7 +1558,7 @@
     };
   }
 
-  async function uiDownloadUpscaled(item, settings, savedSize) {
+  async function uiDownloadUpscaled(item, settings, savedSize, log) {
     if (!currentProjectId()) throw new UpscaleDeferError('upscaled mode needs a project page open in this tab', true);
     if (item.projectId && item.projectId.toLowerCase() !== currentProjectId()) throw new UpscaleDeferError('belongs to another project; only the open project\'s grid can be driven');
     activity('Finding its tile in the grid…');
@@ -1549,8 +1576,15 @@
     const menu = await waitUntil(() => { const v = visibleMenuItems().filter((m) => !before.has(m)); return v.length ? v : null; }, 3000);
     if (!menu) throw new UpscaleDeferError('tile menu did not open');
     lastMenuTexts = menu.map(textOf);
+    const menus = menusOf(menu);
+    // However this ends, the tile's menus are closed and checked, so none is left open on the page.
+    let shutting = null;
+    const shut = () => shutting || (shutting = (async () => { // once per picture
+      if (await closeMenus(menus, btn)) return;
+      if (log && menuWarnings++ < 3) log(`⚠ Flow's menu for ${item.mediaId.slice(0, 8)} stayed open after its download. Nothing in it was clicked; reloading the Flow tab after the run closes it.`);
+    })());
     const dl = menu.find((m) => isDownloadItem(textOf(m), settings));
-    if (!dl) { pressEscape(); throw new UpscaleDeferError('no Download entry in the tile menu: ' + lastMenuTexts.join(' | ')); }
+    if (!dl) { await shut(); throw new UpscaleDeferError('no Download entry in the tile menu: ' + lastMenuTexts.join(' | ')); }
     const seen = new Set(visibleMenuItems());
     const t0 = Date.now();
     const capture = armDownloadCapture();
@@ -1559,24 +1593,23 @@
       const sub = await waitUntil(() => { const v = visibleMenuItems().filter((m) => !seen.has(m)); return v.length ? v : null; }, 2500);
       let chosenText = 'direct download', upscaled = false;
       if (sub) {
+        menus.push(...menusOf(sub).filter((m) => !menus.includes(m)));
         lastMenuTexts = sub.map(textOf);
         const wantSize = pickUpscaleSize(item.kind, settings);
         const sizes = readSizeMenu(sub.map((el) => ({ text: textOf(el), disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true' })), wantSize, settings.upscaleLabel);
         if (sizes.native >= 0) {
           // Already this size in Flow (e.g. "2K Original size (2K)"): no upscale needed, the original is the file.
-          pressEscape();
           return { native: true, nativeText: textOf(sub[sizes.native]) };
         }
         const chosen = pickResolutionItem(sub, settings, item.kind);
         if (!chosen) {
-          pressEscape();
           if (sizes.limitGreyed.length) throw new UpscaleLimitError(sizes.limitGreyed.join(', '), `Flow's upscale entries are greyed out (${sizes.limitGreyed.join(', ')}), so no upscales are left`);
           throw new UpscaleDeferError(`Flow's menu offers no ${wantSize} for this picture (${lastMenuTexts.join(' | ')})`);
         }
         chosenText = textOf(chosen); upscaled = true;
         const gotSize = (chosenText.match(/\d+\s*[kp]\b/i) || [''])[0];
         if (gotSize && savedSize && doneKey('', true, gotSize) !== doneKey('', true, wantSize) && savedSize(gotSize)) {
-          pressEscape(); // e.g. 4K is locked on this plan and its 2K is already saved
+          // e.g. 4K is locked on this plan and its 2K is already saved
           throw new UpscaleDeferError(`${wantSize} isn't available in Flow's menu, and its ${gotSize.replace(/\s+/g, '')} is already saved`);
         }
         hoverEl(chosen); clickEl(chosen);
@@ -1588,9 +1621,8 @@
       let signal = null;
       const checkToasts = () => {
         for (const t of toastsSince(t0)) {
-          if (LIMIT_RE.test(t.text)) { pressEscape(); throw new UpscaleLimitError(t.text); }
+          if (LIMIT_RE.test(t.text)) throw new UpscaleLimitError(t.text);
           if (FAIL_RE.test(t.text)) {
-            pressEscape();
             const codes = uniq(upscaleCallsSince(t0, settings).map((b) => b.status).filter(Boolean));
             const err = new Error(`Flow reported: "${t.text}"${codes.length ? ` (server answered ${codes.join(', ')})` : ''}`);
             err.refused = true; // Flow's own refusal, as opposed to the script failing to drive the page
@@ -1599,13 +1631,13 @@
         }
       };
       while (Date.now() < deadline) {
-        if (stopFlag) { pressEscape(); throw new Error('stopped by user'); }
+        if (stopFlag) throw new Error('stopped by user');
         const st = await capture.wait(Math.min(1500, Math.max(50, deadline - Date.now())));
         checkToasts();
         if (st.anchor || st.blob || st.link) { signal = 'file'; break; }
         if (upscaleCallsSince(t0, settings).length) { signal = 'rpc'; await capture.wait(5000); checkToasts(); break; }
       }
-      pressEscape();
+      await shut(); // straight away, before the file is saved
       const avgKey = item.kind === 'video' ? AVG_UP_VIDEO_KEY : AVG_UP_KEY;
       if (signal && upscaled) { const d = Date.now() - t0; const avg = store.get(avgKey, 0); store.set(avgKey, Math.round(avg ? avg * 0.7 + d * 0.3 : d)); }
       if (signal) activity('Saving the file…');
@@ -1629,6 +1661,7 @@
       return { name: `${chosenText} — saved by Flow under its own filename`, path: '', bytes: st.blob ? st.blob.size : 0, how: 'flow-ui', viaPoster: false, upscaled, size: upscaled ? shownSize : '', qualityLabel, flowNamed: true };
     } finally {
       capture.disarm();
+      await shut();
     }
   }
 
@@ -1947,7 +1980,7 @@
             if (retryIdx !== i) { retryIdx = i; hiddenRetries = 0; }
             const attemptAt = Date.now();
             try {
-              r = await uiDownloadUpscaled(it, settings, (size) => !!done[doneKey(it.mediaId, true, size)]);
+              r = await uiDownloadUpscaled(it, settings, (size) => !!done[doneKey(it.mediaId, true, size)], log);
               if (r.native) {
                 const size = pickUpscaleSize(it.kind, settings);
                 activity(`Already ${size} in Flow; downloading the original…`);

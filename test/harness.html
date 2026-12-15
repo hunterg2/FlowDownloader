@@ -37,7 +37,7 @@
 <h1>Local harness for flow-bulk-downloader.user.js</h1>
 <p>Fakes Tampermonkey's GM_* APIs, Flow's <code>WIZ_global_data</code>, a batchexecute backend (listing, media, credits,
 upscale) and a project grid with Flow-like hover menus (Download → 1K Original / 2K Upscaled / 4K Upscaled).
-Upscale #2 fails with a toast and every upscale after the 3rd successful one hits a fake daily limit (add <code>&amp;lim=vague</code> to word it as a plain failure, <code>&amp;lim=grey</code> to grey out the upscale entries instead, or <code>&amp;lim=none</code> for no failures or limit; <code>&amp;plan=4k</code> unlocks 4K). <code>&amp;tm=native</code> or <code>&amp;tm=disabled</code> sets Tampermonkey's Download Mode, <code>&amp;tm=deny</code> makes its downloads fail for want of the downloads permission. Pictures 1, 4, 7 (a video) and 10 are hearted, for Favorites only. Local testing only.</p>
+Upscale #2 fails with a toast and every upscale after the 3rd successful one hits a fake daily limit (add <code>&amp;lim=vague</code> to word it as a plain failure, <code>&amp;lim=grey</code> to grey out the upscale entries instead, or <code>&amp;lim=none</code> for no failures or limit; <code>&amp;plan=4k</code> unlocks 4K). <code>&amp;tm=native</code> or <code>&amp;tm=disabled</code> sets Tampermonkey's Download Mode, <code>&amp;tm=deny</code> makes its downloads fail for want of the downloads permission. Pictures 1, 4, 7 (a video) and 10 are hearted, for Favorites only. <code>&amp;menu=flow</code> makes the menus act like Flow's (Angular Material): they sit over a backdrop, stay open after a download, and close only on Escape inside the menu, a backdrop click, or their button pressed again. Local testing only.</p>
 <a href="/project/11111111-1111-4111-8111-111111111111">Harness Project One</a>
 <a href="/project/22222222-2222-4222-8222-222222222222">Harness Project Two</a>
 <div id="grid"></div>
@@ -58,6 +58,7 @@ Upscale #2 fails with a toast and every upscale after the 3rd successful one hit
   // &tm=native|disabled sets Tampermonkey's Download Mode as GM_info reports it; &tm=deny makes GM_download fail
   // the way a missing downloads permission does (not_permitted). Default: Browser API, every download works.
   window.__tm = (/[?&]tm=(\w+)/.exec(location.search) || [])[1] || '';
+  window.__menuFlow = /[?&]menu=flow\b/.test(location.search); // menus that act like Flow's Material menus
   history.replaceState(null, '', '/project/11111111-1111-4111-8111-111111111111' + location.hash);
   const PID = '11111111-1111-4111-8111-111111111111';
   const logEl = document.getElementById('calls');
@@ -176,12 +177,27 @@ Upscale #2 fails with a toast and every upscale after the 3rd successful one hit
   const menu = document.getElementById('menu');
   const submenu = document.getElementById('submenu');
   let activeTile = null;
+  // &menu=flow: put the menus in a cdk-style overlay with a backdrop, as Flow's Angular Material menus are
+  let backdrop = null, menuButton = null;
+  const closeMenus = () => { menu.style.display = 'none'; submenu.style.display = 'none'; if (backdrop) backdrop.style.display = 'none'; if (menuButton) menuButton.setAttribute('aria-expanded', 'false'); };
+  if (window.__menuFlow) {
+    const box = document.createElement('div'); box.className = 'cdk-overlay-container';
+    backdrop = document.createElement('div'); backdrop.className = 'cdk-overlay-backdrop';
+    backdrop.style.cssText = 'position:fixed;inset:0;z-index:900;display:none;background:transparent';
+    backdrop.addEventListener('click', () => { hlog('MENU closed by its backdrop'); closeMenus(); });
+    box.appendChild(backdrop);
+    for (const m of [menu, submenu]) { const pane = document.createElement('div'); pane.className = 'cdk-overlay-pane'; pane.style.cssText = 'position:relative;z-index:901'; pane.appendChild(m); box.appendChild(pane); }
+    document.body.appendChild(box);
+  }
+  window.__openMenus = () => [menu, submenu].filter((m) => m.style.display === 'block').length;
   for (let i = 0; i < N; i++) {
     const t = document.createElement('flow-tile-container');
     t.dataset.i = i;
     t.innerHTML = __H(`<img class="thumbnail" alt=""><div class="hotbar"><button aria-label="More options">⋮</button></div>`);
     t.querySelector('button').addEventListener('click', (e) => {
+      if (window.__menuFlow && menuButton === e.currentTarget && menu.style.display === 'block') { hlog('MENU closed by its button'); closeMenus(); return; } // a Material menu button toggles
       activeTile = t; const r = e.target.getBoundingClientRect();
+      menuButton = e.currentTarget; menuButton.setAttribute('aria-expanded', 'true'); if (backdrop) backdrop.style.display = 'block';
       submenu.innerHTML = __H(isVideoAt(i) // Flow's video menu (verified 2026-10-23): GIF, 720p original, 1080p and 4K upscaled
         ? '<div role="menuitem" data-res="GIF">270p Animated GIF</div><div role="menuitem" data-res="720p">720p Original size</div><div role="menuitem" data-res="1080p">1080p Upscaled</div><div role="menuitem" data-res="4Kv" aria-disabled="true" style="opacity:.4">4K Upscaled</div>'
         : i === 2 // a picture made at 2K (Flow's menu for Nano Banana 3, seen 2026-12-13)
@@ -206,7 +222,12 @@ Upscale #2 fails with a toast and every upscale after the 3rd successful one hit
   const dlItem = menu.querySelector('[data-act="download"]');
   const openSub = () => { const r = dlItem.getBoundingClientRect(); submenu.style.left = (r.right + 2) + 'px'; submenu.style.top = r.top + 'px'; submenu.style.display = 'block'; };
   dlItem.addEventListener('mouseenter', openSub); dlItem.addEventListener('click', openSub);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { menu.style.display = 'none'; submenu.style.display = 'none'; } });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    // Flow's menus only hear Escape inside the menu; one sent to the page or the body does nothing
+    if (window.__menuFlow && !(e.target.closest && e.target.closest('[role=menu]'))) { hlog('MENU ignored an Escape sent to ' + (e.target.tagName || 'the page').toLowerCase()); return; }
+    closeMenus();
+  });
 
   let upscaleAttempts = 0, upscaleOk = 0;
   const LIM = window.__lim; // how the fake daily limit shows: vague | grey | (default) a clear toast
@@ -214,7 +235,7 @@ Upscale #2 fails with a toast and every upscale after the 3rd successful one hit
   submenu.addEventListener('click', async (e) => {
     const item = e.target.closest('[role=menuitem]'); if (!item || !activeTile) return;
     const res = item.dataset.res; const i = +activeTile.dataset.i;
-    menu.style.display = 'none'; submenu.style.display = 'none';
+    if (!window.__menuFlow) closeMenus(); // Flow's menus stay open after a download (seen 2026-12-14)
     hlog(`FLOW download tile ${i} at ${res}`);
     const isVideo = isVideoAt(i);
     if (res !== '1K' && res !== '720p' && res !== 'GIF') {

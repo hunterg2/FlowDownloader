@@ -5,7 +5,8 @@
 - **Favorites only.** A new box at the top of **Options → Filters** takes just the pictures and videos you've hearted in Flow, so downloading your picks is tick, Scan, Download instead of unticking the rest by hand. It's remembered like the other filters, and the Filters heading says "favorites only" while it's on. The hearts come from Flow's project listing (each grid entry carries one), so the grid doesn't need scrolling; checked live against every tile of a 63-picture project, 39 hearted.
 - With Favorites only, **Start from last saved** doesn't apply (a picture hearted later is still found; the history still skips what's saved), and those runs never move **Last saved**, so a later full run doesn't skip the pictures they left out.
 - The Scan line in the log counts the favorites, the skip summary counts "not favorites", and the `.json` sidecar's `item` has `favorite`. A Scan with nothing hearted says so.
-- Harness: pictures 1, 4, 7 (a video) and 10 are hearted.
+- **Fix: in Upscaled mode, Flow's menu stayed open after each picture Flow had already made at 2K.** A 39-picture 2K run (37 of them made at 2K) left a screen full of open menus, each offering **Move to trash** and **Flag output**, one stray click away. For those pictures the script backs out of the Download submenu without picking a size, and its Escape closed only the submenu. Now, after Escape, it clicks beside the menu (on its backdrop) and, if need be, presses the picture's menu button again, then checks that none is left open. It never clicks anything inside the menu. If one still stays open, the log says so (reloading the Flow tab closes it). Checked live: the main menu that Escape left open closed on the backdrop click.
+- Harness: pictures 1, 4, 7 (a video) and 10 are hearted, and `&menu=flow` makes its menus act like Flow's: they stay open after a download and ignore an Escape sent to the page.
 
 ## 0.3.23 — 2026-12-13
 
