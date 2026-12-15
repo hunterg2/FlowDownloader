@@ -800,4 +800,95 @@ test('Favorites only ignores Last saved, and its saves never seed a spot', () =>
   assert.deepEqual(fresh, {});
 });
 
+// Plays a run's saves the way the run loop does: each kept item is saved at the quality wanted (or at savedAs),
+// recorded in the history, and given a manifest row that says noSpot when its save didn't move the spot.
+function playRun(H, items, settings, spots, done, held, o) {
+  o = o || {};
+  const rows = [];
+  for (const it of items) {
+    if (o.fail && o.fail.includes(it.mediaId)) { H.holdSpot(held, it, settings); continue; }
+    const savedKey = o.savedAs === 'original' ? H.doneKey(it.mediaId, false) : H.markKey(it, settings);
+    done[savedKey] = { name: 'x' };
+    const moved = H.spotAfterSave(spots, held, it, settings, { savedKey, noUpscale: false, test: !!o.test, at: 5 });
+    rows.push({ mediaId: it.mediaId, savedAt: `2026-12-14T00:00:0${rows.length}Z`, quality: savedKey.includes('|up') ? '2K Upscaled' : 'original', status: 'saved', ...(moved ? {} : { noSpot: true }) });
+  }
+  return rows;
+}
+
+test('a run narrowed by Prompt or Model filters never moves Last saved, so a full Scan still finds what they left out', () => {
+  const P = U(7), pic = (n, createdMs, title, model) => ({ mediaId: U(n), projectId: P, kind: 'image', inGrid: true, title, model, createdMs, urls: { content: [], poster: [], other: [] } });
+  const items = [pic(1, 100, 'a cat', 'NARWHAL'), pic(2, 200, 'a dog', 'GEM_PIX'), pic(3, 300, 'a cat', 'NARWHAL')];
+  const base = { images: true, videos: false, quality: 'original', imageUpscale: '2K', skipDone: true, fromLastSaved: true, keywordInclude: '', keywordExclude: '', modelFilter: '', favoritesOnly: false };
+
+  assert.equal(H.narrowsRun(base), false);
+  assert.equal(H.narrowsRun({ ...base, sinceLocal: '2026-12-01T00:00', untilLocal: '2026-12-10T00:00' }), false, 'a From is the start on purpose');
+  assert.equal(H.narrowsRun({ ...base, keywordInclude: ' , ' }), false, 'blank terms filter nothing');
+  assert.equal(H.narrowsRun({ ...base, favoritesOnly: true }), true);
+
+  for (const filter of [{ keywordInclude: 'cat' }, { keywordExclude: 'dog' }, { keywordInclude: '/c.t/' }, { modelFilter: 'NARWHAL' }]) {
+    const settings = { ...base, ...filter }, what = JSON.stringify(filter);
+    assert.equal(H.narrowsRun(settings), true, what);
+    const spots = {}, done = {};
+    const f = H.filterItems(items, settings, { spots, done });
+    assert.deepEqual(f.keep.map((i) => i.mediaId), [U(1), U(3)], what);
+    const rows = playRun(H, f.keep, settings, spots, done, new Map());
+    assert.deepEqual(spots, {}, `${what}: the spot stays where it was`);
+    assert.ok(rows.every((r) => r.noSpot), `${what}: its rows say noSpot`);
+    assert.equal(H.seedSpots(spots, items, rows, done), false, `${what}: a Scan doesn't take a spot from its saves`);
+    assert.deepEqual(H.filterItems(items, base, { spots, done }).keep.map((i) => i.mediaId), [U(2)], `${what}: the next full Scan still finds picture 2`);
+  }
+
+  // A filtered run with a spot already set leaves it where it was too.
+  const spots = { [P]: { image: { createdMs: 50, at: 1 } } }, done = {};
+  playRun(H, [items[0], items[2]], { ...base, modelFilter: 'NARWHAL' }, spots, done, new Map());
+  assert.equal(spots[P].image.createdMs, 50);
+  // The same saves without a filter do move it: nothing was left out in between.
+  const plain = {};
+  playRun(H, items, base, plain, {}, new Map());
+  assert.equal(plain[P].image.createdMs, 300);
+});
+
+test('a first run with unticked or failed pictures, or a Test 1, leaves nothing a later Scan seeds Last saved from', () => {
+  const P = U(7), pic = (n, createdMs) => ({ mediaId: U(n), projectId: P, kind: 'image', inGrid: true, title: 'a prompt', createdMs, urls: { content: [], poster: [], other: [] } });
+  const items = [pic(1, 100), pic(2, 200), pic(3, 300), pic(4, 400)];
+  const base = { images: true, videos: false, quality: 'original', imageUpscale: '2K', skipDone: true, fromLastSaved: true, keywordInclude: '', keywordExclude: '', modelFilter: '' };
+  const next = (spots, done) => H.filterItems(items, base, { spots, done }).keep.map((i) => i.mediaId);
+
+  // Pictures 1 and 3 unticked in Matching items: they hold the spot, so this run sets none.
+  let spots = {}, done = {}, held = new Map();
+  for (const it of [items[0], items[2]]) H.holdSpot(held, it, base);
+  let rows = playRun(H, [items[1], items[3]], base, spots, done, held);
+  assert.deepEqual(spots, {});
+  assert.ok(rows.every((r) => r.noSpot));
+  assert.equal(H.seedSpots(spots, items, rows, done), false, 'the next Scan must not seed the spot at picture 4');
+  assert.deepEqual(next(spots, done), [U(1), U(3)], 'the unticked pictures show up in the next Scan');
+  // Rows from before 0.3.18, which kept no spots, still seed one.
+  const old = rows.map((r) => { const c = { ...r }; delete c.noSpot; return c; });
+  const seeded = {};
+  assert.equal(H.seedSpots(seeded, items, old, done), true);
+  assert.equal(seeded[P].image.createdMs, 400);
+
+  // Test 1 saves just the newest picture; the Download after it must still find the rest.
+  spots = {}; done = {};
+  rows = playRun(H, items.slice(-1), base, spots, done, new Map(), { test: true });
+  assert.deepEqual(spots, {});
+  assert.equal(H.seedSpots(spots, items, rows, done), false);
+  assert.deepEqual(next(spots, done), [U(1), U(2), U(3)]);
+
+  // Picture 2 fails: picture 1 still moves the spot, the saves after the failure don't.
+  spots = {}; done = {};
+  rows = playRun(H, items, base, spots, done, new Map(), { fail: [U(2)] });
+  assert.equal(spots[P].image.createdMs, 100);
+  assert.deepEqual(rows.map((r) => !!r.noSpot), [false, true, true]);
+  assert.deepEqual(next(spots, done), [U(2)]);
+
+  // A 2K run that saved originals instead holds the spot at the first of them.
+  const s2k = { ...base, quality: 'upscaled' };
+  spots = {}; done = {}; held = new Map();
+  rows = playRun(H, items, s2k, spots, done, held, { savedAs: 'original' });
+  assert.deepEqual(spots, {});
+  assert.equal(H.seedSpots(spots, items, rows, done), false);
+  assert.deepEqual(H.filterItems(items, s2k, { spots, done }).keep.map((i) => i.mediaId), [U(1), U(2), U(3), U(4)], 'all four still wait for 2K');
+});
+
 console.log(`\n${passed} test(s) passed${process.exitCode ? ', with failures' : ''}.`);

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.25 — 2026-12-14
+
+- **Fix: Last saved could jump past pictures that were never saved,** and the next Scan with **Start from last saved** then hid them as "older than the last saved one". Three ways, all fixed:
+  - **A run with Prompt contains / but not or Model contains** moved Last saved past the pictures those filters left out. Now, like Favorites only, a run with any of these filters leaves Last saved where it is, and the log says so when it starts. Start from last saved still applies to its Scan.
+  - **Test 1 on a project's first run.** The quick start's own order (Scan, Test 1, Download) set Last saved at the one picture Test 1 saved, so the Download found nothing older.
+  - **A project's first run with some pictures unticked, failed or deferred.** The run rightly set no Last saved, but the next Scan worked one out from that run's saves and skipped the rest.
+- A Scan still works Last saved out from past runs for history saved before 0.3.18, or restored from an older backup. Saves that didn't move it when they were made are now marked in the manifest (`noSpot`, in the JSON export), so it never takes it from those. A project already hit by this shows its Last saved under **To**; untick **Start from last saved** once to get the pictures it skipped.
+
 ## 0.3.24 — 2026-12-14
 
 - **Favorites only.** A new box at the top of **Options → Filters** takes just the pictures and videos you've hearted in Flow, so downloading your picks is tick, Scan, Download instead of unticking the rest by hand. It's remembered like the other filters, and the Filters heading says "favorites only" while it's on. The hearts come from Flow's project listing (each grid entry carries one), so the grid doesn't need scrolling; checked live against every tile of a 63-picture project, 39 hearted.

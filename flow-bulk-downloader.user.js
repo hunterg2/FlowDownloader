@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Flow Bulk Downloader
 // @namespace    https://github.com/hunterg2/FlowDownloader
-// @version      0.3.24
+// @version      0.3.25
 // @description  Bulk-download every image/video in your Google Flow projects created since a chosen date, at original or upscaled quality, with manifests, folders, filters and rate-limit handling. Runs entirely inside your signed-in flow.google.com tab.
 // @author       hunterg2
 // @homepageURL  https://github.com/hunterg2/FlowDownloader
@@ -67,7 +67,7 @@
 
   const IS_NODE = typeof module !== 'undefined' && module.exports && typeof window === 'undefined';
   const PAGE = typeof unsafeWindow !== 'undefined' ? unsafeWindow : (typeof window !== 'undefined' ? window : {});
-  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.24';
+  const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '0.3.25';
 
   // ---------------------------------------------------------------------------
   // Pure helpers (also exported for unit tests)
@@ -804,7 +804,13 @@
   // "Last saved" spots: per project, the newest picture a run really saved with nothing left unsaved
   // before it, kept per kind and quality ({ [projectId]: { 'image': …, 'image|up': …, 'video|up': … } }).
   // Hand marks never move a spot, and neither do items outside the grid, which have no place in the order,
-  // nor a Favorites only run, which saves the hearted ones and leaves the rest unsaved in between.
+  // nor a test run, nor a run narrowed by filters (narrowsRun), which leaves the rest unsaved in between.
+  /** Whether a run's filters take only some of the pictures between its dates: Favorites only, Prompt contains
+   *  or but not, Model contains. What they leave out stays unsaved in between the run's saves, so such a run
+   *  never moves a spot. (A From is the start on purpose; unticked items hold the spot instead.) */
+  function narrowsRun(settings) {
+    return !!settings.favoritesOnly || !!settings.modelFilter || compileTerms(settings.keywordInclude).length > 0 || compileTerms(settings.keywordExclude).length > 0;
+  }
   /** Which spot an item belongs to at the quality a run would save it at. */
   function spotKey(it, settings) { return (it.kind || 'image') + markKey(it, settings).slice(it.mediaId.length); }
   function spotFor(spots, it, settings) {
@@ -827,6 +833,15 @@
     p[k] = { createdMs: it.createdMs, at };
     return true;
   }
+  /** After a run saves an item. Only a save at the quality the run was after moves the spot; an original
+   *  saved instead of a 2K holds it. A test run or one narrowed by filters never moves it.
+   *  o: { savedKey (the doneKey it was recorded under), noUpscale, test, at }. Returns whether it moved:
+   *  the manifest row of a save that didn't says noSpot, so seedSpots never takes a spot from it. */
+  function spotAfterSave(spots, held, it, settings, o) {
+    if (!o.noUpscale && o.savedKey !== markKey(it, settings)) { holdSpot(held, it, settings); return false; }
+    if (o.test || narrowsRun(settings)) return false;
+    return advanceSpot(spots, it, settings, held, o.at);
+  }
   /** Items taken out of the history have to be offered again, so the spot moves back to them. */
   function rewindSpots(spots, items, settings) {
     for (const it of items) {
@@ -834,14 +849,16 @@
       if (s && !offGrid(it) && it.createdMs != null && it.createdMs < s.createdMs) s.createdMs = it.createdMs;
     }
   }
-  /** Fills in spots a project doesn't have yet from the newest real save at each quality in the manifest.
-   *  Uploads don't count (2K runs save those at original), nor do entries no longer in the history, nor
-   *  saves from a Favorites only run (its rows say favoritesOnly). */
+  /** Fills in spots a project doesn't have yet from the newest real save at each quality in the manifest:
+   *  history from before 0.3.18, or from an old backup. Uploads don't count (2K runs save those at original),
+   *  nor do entries no longer in the history, nor saves that didn't move the spot when they were made (rows
+   *  that say noSpot: a test run, a filtered run, or one held by a failed, deferred or unticked picture; and
+   *  0.3.24's Favorites only rows, which say favoritesOnly). */
   function seedSpots(spots, items, manifest, done) {
     const byId = new Map(items.map((i) => [i.mediaId, i])), best = new Map();
     for (const r of manifest) {
       const it = byId.get(r.mediaId);
-      if (!it || !it.projectId || offGrid(it) || isUploadedFile(it) || it.createdMs == null || r.favoritesOnly || !/^saved/.test(r.status || '')) continue;
+      if (!it || !it.projectId || offGrid(it) || isUploadedFile(it) || it.createdMs == null || r.noSpot || r.favoritesOnly || !/^saved/.test(r.status || '')) continue;
       const up = /upscaled/i.test(r.quality || ''), key = doneKey(it.mediaId, up, up && String(r.quality).split(' ')[0]), e = done[key];
       if (!e || e.manual) continue;
       const pid = it.projectId.toLowerCase(), k = it.kind + key.slice(it.mediaId.length);
@@ -888,7 +905,7 @@
     formatSidecarText, formatSidecarJson, withoutPrompts, withPrompts, tampermonkeyIssue, looseSaveNote,
     savedEntry, folderItems, countSaved, folderQualityLabel, barPct, runBarInfo, finalRunBar, folderBarInfo,
     gridRanks, estimateRunMs, upscaleFailureStep, planRun, describePlan, fmtDuration, describeMatches, wantsUpscale, upscalable, offGrid, isUploadedFile, anyUpscale, pickUpscaleSize, doneKey, thumbUrl,
-    groupDeferred, markKey, markState, sizeRank, readSizeMenu, runLockBlocks, filterItems, skipSummary, spotKey, spotFor, holdSpot, advanceSpot, rewindSpots, seedSpots, describeSpots,
+    groupDeferred, markKey, markState, sizeRank, readSizeMenu, runLockBlocks, filterItems, skipSummary, narrowsRun, spotKey, spotFor, holdSpot, advanceSpot, spotAfterSave, rewindSpots, seedSpots, describeSpots,
   };
   if (IS_NODE) { module.exports = helpers; return; }
 
@@ -1895,6 +1912,7 @@
       log(`${opts.limit ? 'TEST RUN — ' : ''}Matched ${f.keep.length} item(s)${opts.limit ? `, processing ${keep.length}` : ''}. Skipped: ${skipSummary(f)}.`);
       ui.renderItems(keep);
       if (!keep.length) { ui.finish('Nothing to download: ' + skipSummaryShort(f) + '.'); return; }
+      if (!opts.limit && narrowsRun(settings)) log('Favorites only, Prompt or Model filters are on, so this run leaves Last saved where it is: a later run without them still finds what they left out.');
       const upMode = anyUpscale(settings);
       let upAllowed = upMode, probing = false;
       const limitPauseMs = Math.max(1, settings.limitPauseHours || 24) * 3600000;
@@ -2048,16 +2066,15 @@
           try { const sc = await writeSidecar(it, r, settings); noteSave(sc, sc && sc.path); } catch (e) { log(`  sidecar failed: ${e.message}`); }
           ok++; failStreak = 0;
           recordDone(done, doneKey(it.mediaId, !!r.upscaled, r.size), { name: r.path || r.name, at: Date.now(), project: it.projectId, bytes: r.bytes, upscaled: !!r.upscaled, quality: r.qualityLabel || (r.upscaled ? 'upscaled' : 'original'), upscaleFailed, noUpscale });
-          // Only a save at the quality this run was after moves the spot; an original saved instead of a 2K holds it.
-          // A Favorites only run never moves it: the pictures it leaves out stay unsaved before its saves.
-          if (!noUpscale && doneKey(it.mediaId, !!r.upscaled, r.size) !== markKey(it, settings)) holdSpot(held, it, settings);
-          else if (!opts.limit && !settings.favoritesOnly && advanceSpot(spots, it, settings, held, Date.now())) saveSpots(spots);
+          const movedSpot = spotAfterSave(spots, held, it, settings, { savedKey: doneKey(it.mediaId, !!r.upscaled, r.size), noUpscale, test: !!opts.limit, at: Date.now() });
+          if (movedSpot) saveSpots(spots);
           rows.push({
             savedAt: new Date().toISOString(), mediaId: it.mediaId, projectId: it.projectId || '', projectTitle: projectTitleFor(it.projectId), title: it.title || '', prompt: it.prompt || '',
             created: it.createdMs != null ? new Date(it.createdMs).toISOString() : '', kind: it.kind, model: it.model || '', quality: r.qualityLabel,
             file: r.path || r.name, bytes: r.bytes || '', flowSizeBytes: it.sizeBytes || '',
             status: (r.flowNamed ? 'saved by Flow' : (upscaleFailed ? 'original (upscale failed)' : 'saved')) + (r.fellBack ? ` without folders (Tampermonkey: ${r.fellBack.code || r.fellBack.message})` : ''),
-            ...(settings.favoritesOnly ? { favoritesOnly: true } : {}), // so seedSpots never takes a spot from it
+            // A save that didn't move the spot (test, filtered or held run) must never seed one later.
+            ...(movedSpot ? {} : { noSpot: true }), ...(settings.favoritesOnly ? { favoritesOnly: true } : {}),
           });
           log(`✔ ${r.path || r.name}${r.flowNamed ? '' : ` (${(r.bytes / 1024).toFixed(0)} KB${r.viaPoster ? ', preview quality' : ''}${r.native ? `, ${r.size} original` : r.upscaled ? ', upscaled' : ''}${r.fellBack ? ', no folders' : ''})`}`);
           if (looseStop) {

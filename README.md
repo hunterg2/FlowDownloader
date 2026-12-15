@@ -251,10 +251,12 @@ without downloading anything, so runs skip it. Set From and To to the pictures y
 **What is "Last saved" under To?**
 The newest picture a run really saved in this project, with nothing left unsaved before it. Original,
 2K and 4K each have their own, and so do videos. **Start from last saved** makes Scan and Download
-begin there. A later **From** still applies. A picture that failed or was deferred holds the date
-back, so the next run tries it again, and hand marks never move it. To reach older pictures, untick
-the box. The Scan summary counts how many it left out. With **Favorites only** ticked it doesn't apply,
-and those runs never move it.
+begin there. A later **From** still applies. A picture that failed, was deferred or was unticked in
+**Matching items** holds the date back, so the next run tries it again, and hand marks never move it.
+Nor do **Test 1** and runs narrowed by **Favorites only**, **Prompt contains** / **but not** or
+**Model contains**: a later run without those filters still finds the pictures they left out. To
+reach older pictures, untick the box. The Scan summary counts how many it left out. With
+**Favorites only** ticked it doesn't apply.
 
 **Scan finds nothing, but I know pictures are missing.**
 Read the Scan summary. If it says "only marked by hand, no file saved", those pictures were marked
@@ -442,6 +444,8 @@ picture in the Trash comes only with the Trash box ticked.
 (comma-separated terms, any of them matches; wrap a term in `/slashes/` for a regular
 expression; a term counts if it's in the full prompt or in Flow's short title), **Model contains** (e.g. `NARWHAL`, `GEM_PIX`, `veo`, `abra`), and **Leave out my
 uploaded reference images** (experimental: skips items that have no generation record).
+A run with a Prompt or Model filter never moves **Last saved**, so the pictures it leaves out still
+come up in a later run without the filter.
 
 Only pictures shown in the project grid are downloaded by default. Flow's listing holds more,
 and three boxes add them, always at original quality since Flow can only upscale from the grid:
